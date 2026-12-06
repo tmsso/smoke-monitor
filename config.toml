@@ -53,6 +53,9 @@ post_seconds = 10   # audio kept after the trigger
 ntfy_url = "https://ntfy.sh"
 cooldown_minutes = 10
 power_loss_cooldown_minutes = 30
+# While on battery: alert at this charge level (high priority), then again at
+# 10 % and 5 % (urgent). Once per level per discharge. 0 = off.
+low_battery_percent = 20
 # Periodic "still alive" ping. Set heartbeat_interval_hours = 0 to disable.
 heartbeat_interval_hours = 24
 # First heartbeat fires at or after this local time to avoid overnight notifications.

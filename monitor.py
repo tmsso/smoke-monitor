@@ -85,6 +85,87 @@ def _read_ac_online() -> bool | None:
         return None
 
 
+POWER_SUPPLY_DIR = Path("/sys/class/power_supply")
+
+
+def _read_battery_percent(base: Path | None = None) -> int | None:
+    """Battery capacity in percent from BAT0 (BAT1 as fallback); None if no
+    battery is readable."""
+    base = POWER_SUPPLY_DIR if base is None else base
+    for name in ("BAT0", "BAT1"):
+        try:
+            return int((base / name / "capacity").read_text().strip())
+        except (OSError, ValueError):
+            continue
+    return None
+
+
+class PowerWatcher:
+    """Pure power-alert logic: feed it readings, get back the notifications to
+    send (Notifier.send kwargs). No I/O, so tests can drive it with simulated
+    AC / capacity values.
+
+    - AC loss: one alert, rate-limited by power_loss_cooldown_minutes.
+    - Low battery (on battery only): one alert per threshold crossing —
+      low_battery_percent (high priority), then 10 % and 5 % (urgent). The
+      sent-flags reset when AC returns. low_battery_percent = 0 turns it off.
+    """
+
+    LOSS = {"message": "Laptop lost AC power!", "title": "POWER ALERT",
+            "tags": "electric_plug,warning"}
+
+    def __init__(self, config: dict):
+        ntf = config["notification"]
+        self._cooldown = ntf.get("power_loss_cooldown_minutes", 30) * 60
+        low = int(ntf.get("low_battery_percent", 20))
+        # Fixed escalation below the configurable first step.
+        self._thresholds = sorted({t for t in (low, 10, 5) if 0 < t <= low}, reverse=True)
+        self._battery_sent: set[int] = set()
+        self._last_loss: float | None = None
+        self.previous_ac: bool | None = None
+
+    def start(self, ac: bool, now: float) -> list[dict]:
+        """First reading at startup. Starting on battery alerts immediately."""
+        self.previous_ac = ac
+        if ac:
+            return []
+        logger.warning("Started on battery power — sending notification")
+        self._last_loss = now
+        return [dict(self.LOSS)]
+
+    def step(self, ac: bool, capacity: int | None, now: float) -> list[dict]:
+        out: list[dict] = []
+        if self.previous_ac and not ac:
+            if cooldown_elapsed(self._last_loss, now, self._cooldown):
+                self._last_loss = now
+                logger.warning("AC power lost — sending notification")
+                out.append(dict(self.LOSS))
+            else:
+                remaining = int(self._cooldown - (now - self._last_loss))
+                logger.info("Power loss detected but in cooldown (%ds remaining)", remaining)
+        if ac:
+            self._battery_sent.clear()
+        elif capacity is not None:
+            out.extend(self._battery_alerts(capacity))
+        self.previous_ac = ac
+        return out
+
+    def _battery_alerts(self, capacity: int) -> list[dict]:
+        # Only the lowest newly-crossed threshold is sent (a jump from 25 % to
+        # 4 % sends one urgent alert, not three), but all crossed ones are
+        # marked so none fires later in this discharge.
+        crossed = [t for t in self._thresholds if capacity <= t and t not in self._battery_sent]
+        if not crossed:
+            return []
+        self._battery_sent.update(crossed)
+        t = min(crossed)
+        first = t == self._thresholds[0]
+        logger.warning("Battery at %d%% (threshold %d%%) — sending notification", capacity, t)
+        return [{"message": f"Battery at {capacity}% and discharging — plug the laptop in.",
+                 "title": "LOW BATTERY", "tags": "battery,warning",
+                 "priority": "high" if first else "urgent"}]
+
+
 # How often a non-zero count of audio input overflows is summarised in the log.
 OVERFLOW_SUMMARY_SECONDS = 3600.0
 _OTHER_STATUS_FLAGS = ("input_underflow", "output_overflow", "output_underflow", "priming_output")
@@ -278,7 +359,6 @@ def run(config_path: str = "config.toml", testing: bool = False, stop_event=None
     cooldown_seconds = config["notification"]["cooldown_minutes"] * 60
     attach_on_alert = bool(config["notification"].get("attach_on_alert", False))
     alert_clip_windows = int(CLIP_MAX_SECONDS / config["audio"]["window_seconds"])
-    power_cooldown_seconds = config["notification"].get("power_loss_cooldown_minutes", 30) * 60
 
     window_seconds = config["audio"]["window_seconds"]
     hotplug_silence_seconds = config["audio"].get("hotplug_silence_seconds", 60)
@@ -424,37 +504,21 @@ def run(config_path: str = "config.toml", testing: bool = False, stop_event=None
     near_miss = NearMissReporter(config, recorder, sender)
 
     def power_monitor_loop():
-        last_power_alert_time = None
-        previous_ac = _read_ac_online()
-        if previous_ac is None:
+        watcher = PowerWatcher(config)
+        ac = _read_ac_online()
+        if ac is None:
             logger.warning("Power supply status unavailable — power loss monitoring disabled")
             return
-        if not previous_ac:
-            logger.warning("Started on battery power — sending notification")
-            last_power_alert_time = time.monotonic()
-            sender.send(
-                message="Laptop lost AC power!",
-                title="POWER ALERT",
-                tags="electric_plug,warning",
-            )
+        if _read_battery_percent() is None:
+            logger.warning("Battery capacity unreadable (no BAT0/BAT1) — low-battery alerts disabled")
+        for note in watcher.start(ac, time.monotonic()):
+            sender.send(**note)
         while not stop_event.wait(30):
-            ac_online = _read_ac_online()
-            if ac_online is None:
+            ac = _read_ac_online()
+            if ac is None:
                 continue
-            if previous_ac and not ac_online:
-                now = time.monotonic()
-                if cooldown_elapsed(last_power_alert_time, now, power_cooldown_seconds):
-                    last_power_alert_time = now
-                    logger.warning("AC power lost — sending notification")
-                    sender.send(
-                        message="Laptop lost AC power!",
-                        title="POWER ALERT",
-                        tags="electric_plug,warning",
-                    )
-                else:
-                    remaining = int(power_cooldown_seconds - (now - last_power_alert_time))
-                    logger.info("Power loss detected but in cooldown (%ds remaining)", remaining)
-            previous_ac = ac_online
+            for note in watcher.step(ac, _read_battery_percent(), time.monotonic()):
+                sender.send(**note)
 
     def health_snapshot(windows: int) -> dict:
         """Current health as heartbeat_status()/health_problems() stats."""
