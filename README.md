@@ -178,6 +178,19 @@ If the alarm is missed or false positives occur, adjust in `config.toml`:
 - `freq_low_hz` / `freq_high_hz` — narrow to match your detector's exact frequency
 - `confirm_windows` / `confirm_out_of` — raise both for more confirmation required
 
+## Power alerts
+
+On a laptop, the monitor watches `/sys/class/power_supply`:
+
+- **AC lost** — "POWER ALERT", at most one per `power_loss_cooldown_minutes`
+  (also sent at startup if running on battery).
+- **AC restored** — a low-priority "Power restored", only after a loss alert
+  was sent, so the two always come in pairs.
+- **Low battery** — while on battery, one alert at `low_battery_percent`
+  (default 20, high priority), then at 10 % and 5 % (urgent), once each per
+  discharge. Set `low_battery_percent = 0` to turn it off. Reads `BAT0`
+  (`BAT1` as fallback); with no battery the feature disables itself.
+
 ## Heartbeat
 
 The monitor sends a daily low-priority "still alive" notification so silence is never mistaken for normal operation. Configure in `config.toml`:
