@@ -79,3 +79,32 @@ def test_read_battery_prefers_bat0_then_bat1(tmp_path):
     (tmp_path / "BAT0").mkdir()
     (tmp_path / "BAT0" / "capacity").write_text("12\n")
     assert _read_battery_percent(tmp_path) == 12
+
+
+def _titles(notes):
+    return [n["title"] for n in notes]
+
+
+def test_loss_restore_cycle_is_exactly_two_notifications_in_order():
+    w = _watcher()
+    notes = w.start(True, 0.0)
+    for i, ac in enumerate([True, False, False, True, True]):
+        notes += w.step(ac, 90, 30.0 * (i + 1))
+    assert _titles(notes) == ["POWER ALERT", "Power restored"]
+    assert notes[1]["priority"] == "low"
+
+
+def test_no_restored_without_a_loss_alert_this_session():
+    w = _watcher()
+    w.start(True, 0.0)
+    w.step(False, 90, 30.0)          # alerted
+    w.step(True, 90, 60.0)           # restored (paired)
+    # Second loss inside the cooldown: no alert → no orphan "restored" either.
+    notes = w.step(False, 90, 90.0) + w.step(True, 90, 120.0)
+    assert notes == []
+
+
+def test_restored_after_starting_on_battery():
+    w = _watcher()
+    assert _titles(w.start(False, 0.0)) == ["POWER ALERT"]
+    assert _titles(w.step(True, 50, 30.0)) == ["Power restored"]
