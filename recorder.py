@@ -131,8 +131,19 @@ class Recorder:
 
         self.buffer.append(window)
 
+    def record_nearmiss(self, episode_windows: int, lead_seconds: float = 1.0) -> None:
+        """Write the buffered near-miss burst (plus `lead_seconds` before it)
+        as `...-nearmiss.wav`. Independent of any hit capture in progress."""
+        if not self.enabled:
+            return
+        lead = math.ceil(lead_seconds / self.buffer.window_seconds)
+        self._write_event(self.buffer.last(episode_windows + lead), "nearmiss")
+
     def _flush(self, label: str) -> None:
         windows, self._capturing = self._capturing, None
+        self._write_event(windows, label)
+
+    def _write_event(self, windows: list[np.ndarray] | None, label: str) -> None:
         if not windows:
             return
         audio = np.concatenate(windows)

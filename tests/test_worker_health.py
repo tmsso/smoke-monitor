@@ -49,7 +49,7 @@ def test_one_failing_window_does_not_stop_processing(monkeypatch):
         calls.append(1)
         if len(calls) == 1:
             raise ValueError("boom")
-        return SimpleNamespace(confirmed=False, ratio=0.0)
+        return SimpleNamespace(confirmed=False, ratio=0.0, ambiguous=False, episode_windows=0)
 
     monkeypatch.setattr(monitor.SmokeDetector, "analyze_window", flaky)
     stop = threading.Event()

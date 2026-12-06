@@ -192,6 +192,37 @@ def cooldown_elapsed(last: float | None, now: float, seconds: float) -> bool:
     return last is None or now - last >= seconds
 
 
+class NearMissReporter:
+    """Handles a detector near-miss: log, record, optionally notify — at most
+    once per `ambiguous_cooldown_minutes`, and never the urgent smoke alert.
+    Called on the audio thread, so notifying only enqueues on the sender."""
+
+    def __init__(self, config: dict, recorder, sender, clock=time.monotonic):
+        ntf = config["notification"]
+        self._cooldown = ntf.get("ambiguous_cooldown_minutes", 30) * 60
+        self._notify = bool(ntf.get("notify_on_ambiguous", False))
+        self._window_seconds = config["audio"]["window_seconds"]
+        self._recorder, self._sender, self._clock = recorder, sender, clock
+        self._last: float | None = None
+
+    def report(self, episode_windows: int) -> bool:
+        """Returns True if reported, False if suppressed by the cooldown."""
+        now = self._clock()
+        if not cooldown_elapsed(self._last, now, self._cooldown):
+            logger.info("Near-miss in cooldown — not reported")
+            return False
+        self._last = now
+        seconds = episode_windows * self._window_seconds
+        logger.warning("Near-miss: alarm-band burst over %.1fs did not confirm", seconds)
+        self._recorder.record_nearmiss(episode_windows)
+        if self._notify:
+            self._sender.send(
+                message=f"Possible alarm sound ({seconds:.0f}s burst) that did not confirm.",
+                title="Smoke monitor: near-miss", tags="ear", priority="default",
+            )
+        return True
+
+
 def run(config_path: str = "config.toml", testing: bool = False, stop_event=None):
     config = load_config(config_path)
     detector = SmokeDetector(config, testing=testing)
@@ -342,6 +373,10 @@ def run(config_path: str = "config.toml", testing: bool = False, stop_event=None
                     elif outcome == "cooldown":
                         logger.info("Alarm detected but in cooldown (%ds remaining)",
                                     sender.cooldown_remaining())
+                # After the smoke path on purpose: nothing near-miss related may
+                # stand between a confirmed window and the urgent alert.
+                if metrics.ambiguous:
+                    near_miss.report(metrics.episode_windows)
                 # Stamped on success only: a detector failing on every window
                 # goes "stuck" and gets the process restarted.
                 health.last_processed_ts = time.monotonic()
@@ -356,6 +391,7 @@ def run(config_path: str = "config.toml", testing: bool = False, stop_event=None
     if stop_event is None:
         stop_event = threading.Event()
     sender = AlertSender(notifier, stop_event, cooldown_seconds).start()
+    near_miss = NearMissReporter(config, recorder, sender)
 
     def power_monitor_loop():
         last_power_alert_time = None
