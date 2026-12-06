@@ -11,11 +11,11 @@ the config keys to add, and what "done" looks like. Current code layout:
 
 | File | What lives there |
 |---|---|
-| `monitor.py` | CLI, `run()`: supervised audio stream, `process_loop`, power + heartbeat threads |
+| `monitor.py` | CLI, `run()`: supervised audio stream, `process_loop`, power + heartbeat threads; `NearMissReporter`, `PowerWatcher` (pure power-alert logic), `clip_attachment()` |
 | `detector.py` | `SmokeDetector`; `analyze_window()` → `WindowMetrics` (stateful — call it **or** `process_window`, never both per window) |
 | `audio_devices.py` | pure device-selection fns (`select_input_device`, `better_device`, `diagnose_stream`, `describe_device`) |
-| `notifier.py` | `Notifier.send()` → bool (ntfy push, optional `NTFY_TOKEN`), `Notifier.ping()`; `AlertSender` — daemon-thread delivery, smoke retries + cooldown (H-2) |
-| `recorder.py` | event recorder + rolling pre-buffer (filled only when `[recording] enabled`); dir 0700 / WAVs 0600 |
+| `notifier.py` | `Notifier.send()` → bool (ntfy push, optional `NTFY_TOKEN`; `attachment=` → `PUT` upload with text fallback), `Notifier.ping()`; `AlertSender` — daemon-thread delivery, smoke retries + cooldown (H-2) |
+| `recorder.py` | event recorder (hits + near-misses); shared `RollingBuffer` (≤ 15 s, filled when recording or an attachment flag is on); `wav_bytes()`; dir 0700 / WAVs 0600 |
 | `dashboard.py` / `replay.py` / `tone.py` | `--dashboard`, `--replay`, `--play-tone` |
 | `tests/` | pytest (`.venv/bin/python -m pytest -q`, ~60 s); CI runs it on every PR (`.github/workflows/test.yml`, H-10) |
 | `manual-tests/` | dated physical-check sheets with stable case IDs |
@@ -65,6 +65,8 @@ that is a runnable command or test**. Conventions:
   press the alarm's test button, keep the WAV locally (never commit it).
   It is the ground truth for D-1 and Batch 3 — every detection-tuning
   claim so far rests on synthetic signals.
+- **O-5 Run the Batch 2/4 sheet** after merging + deploying #35–#37
+  (`manual-tests/2026-12-06-batch2-4-clips-power.md`).
 - **O-4 Run the Batch 1 manual sheet**
   (`manual-tests/2026-09-04-batch1-mic-support.md`).
 
@@ -94,6 +96,21 @@ that is a runnable command or test**. Conventions:
   also means agent sessions could restart the service themselves — a new
   autonomous capability. **Keep the system unit for now**; revisit if
   manual redeploys keep lagging (see O-2).
+- **D-12 CI runner pin** (open, PR #35). `ubuntu-latest` became 26.04 in
+  Nov 2026; its PortAudio 19.7 fails `import sounddevice` without a
+  PulseAudio server, so every test importing `monitor.py` errored. **Pinned
+  `ubuntu-24.04`** (last green image). Alternative: start a dummy audio
+  server in CI — needed before GitHub retires 24.04. The deploy host runs
+  PortAudio 19.6 (checked 2026-12-06); an OS upgrade to 19.7 could hit the
+  same failure in the service itself — check `journalctl` after upgrading.
+- ~~**D-10 Attach clips by default?**~~ — *answered 2026-12-06: no.* Both
+  `attach_on_alert` and `attach_on_ambiguous` default `false` (the spec
+  below said `attach_on_ambiguous = true`): room audio leaving the device is
+  opt-in.
+- ~~**D-11 Near-miss pushes by default?**~~ — *answered 2026-12-06: no*
+  (`notify_on_ambiguous = false`; log + recording only). The production
+  journal showed daily peak band ratio ≥ 0.35 on 5 of 45 days. Revisit
+  after O-3.
 - **D-5 Listen-in security bar** (Batch 2). **Ship listen-in only with all
   of: H-7 token support, a separate high-entropy command topic, a rate
   limit, and a visible audit notification for every request.**
@@ -341,13 +358,27 @@ is stamped only on success; httpx error lines are redacted too).
 Goal: when the detector isn't sure — or the human isn't — deliver the
 actual audio to the phone instead of forcing a guess.
 
+Status (2026-12-06): **items 1–3 built** — #32 buffer, #33 near-miss, #34
+clips (stacked on #35, the CI pin); merged only when the owner runs the
+chain. Physical checks: `manual-tests/2026-12-06-batch2-4-clips-power.md`
+(`NM`, `CL`). On-demand listen-in is **not started** (D-5 carve-out).
+Deviations: buffer capacity is `max(pre_seconds, 15 s)` (no
+`listen_in_seconds` key until listen-in exists); the near-miss test burst
+is one T3 group (two window-aligned beeps score only 2 hits); near-miss
+handling runs after the smoke enqueue; attachment text goes in query
+params (httpx rejects non-ASCII headers).
+Known limit: with attachments on, a slow/failing upload can hold the single
+sender thread ~40 s (PUT + fallback POST, retried once); a smoke alert
+overtakes *queued* items but not one mid-send. Near-miss WAVs are written on
+the audio thread, as hit recordings already were.
+
 Prerequisites: H-2 (attachments go through the sender thread), H-7, O-1,
 and D-1 decided (the near-miss definition depends on the history length).
 *(2026-10-22: all met in code once the Batch H chain is merged; D-9 —
 confirm without waiting for a full history — is in #30, so the near-miss
 definition can build on it.)*
 
-- **Rolling pre-buffer** — move the deque out of `Recorder` into a small
+- ~~**Rolling pre-buffer**~~ — *built (#32).* Move the deque out of `Recorder` into a small
   `RollingBuffer` (`recorder.py`) owned by `process_loop`, capacity
   `max(pre_seconds, listen_in_seconds)` (`[notification]
   listen_in_seconds = 10`), filled whenever recording, attachments **or**
@@ -355,7 +386,7 @@ definition can build on it.)*
   so listen-in would return nothing. 10 s at 16 kHz float32 ≈ 640 KB.
   *Done when:* recorder tests still pass and a new test shows the buffer
   fills with recording off but listen-in on.
-- **Near-miss definition** — in `[detection]`, add
+- ~~**Near-miss definition**~~ — *built (#33).* In `[detection]`, add
   `ambiguous_windows = 3`: an *ambiguous event* fires when the rolling
   history reaches `ambiguous_windows` hits out of `confirm_out_of` but
   fails to reach `confirm_windows` before the history clears (all-miss
@@ -369,7 +400,7 @@ definition can build on it.)*
   *Done when:* a `--replay`/pytest of a short 2-beep burst triggers an
   ambiguous event but not an alarm; a sustained alarm still fires the
   urgent alert.
-- **Audio clip attachment** — extend `Notifier.send` with an optional
+- ~~**Audio clip attachment**~~ — *built (#34), off by default (D-10).* Extend `Notifier.send` with an optional
   `attachment: bytes` + `filename` parameter using ntfy's `PUT` file
   upload (`Filename` header; docs: docs.ntfy.sh/publish/#attachments).
   Encode clips as WAV (stdlib; keep clips ≤ 15 s at 16 kHz mono ≈ 480 KB,
@@ -449,12 +480,16 @@ definition can build on it.)*
 
 ## Batch 4 — Power monitoring
 
+Status (2026-12-06): **both items built** — #36 low battery, #37 AC
+restored (manual cases `PW-1..3`). Both are **on by default** (unlike the
+Batch 2 flags): they only add pushes on power events.
+
 Existing pattern to follow: `power_monitor_loop` in `monitor.py` reads
 `/sys/class/power_supply/AC/online`; battery state lives in
 `/sys/class/power_supply/BAT0/capacity` (integer percent) — handle `BAT1`
 as fallback and absence gracefully (log once, disable feature).
 
-- **Low battery alert** — in the power loop, when on battery, check
+- ~~**Low battery alert**~~ — *built (#36).* In the power loop, when on battery, check
   capacity each cycle. Notify at `low_battery_percent` (default 20,
   `[notification]`) with `priority="high"`, and again at 10% and 5% with
   `priority="urgent"` (hardcoded escalation steps are fine). At most one
@@ -465,7 +500,7 @@ as fallback and absence gracefully (log once, disable feature).
   escalating notifications on the way down and none on repeat reads.
 - *(Host check 2026-10-18: `/sys/class/power_supply/` has `AC` and
   `BAT0`. The boot-time power-cooldown bug is H-1.)*
-- **AC restored notification** — when `previous_ac` transitions
+- ~~**AC restored notification**~~ — *built (#37).* When `previous_ac` transitions
   False → True, send a low-priority "AC power restored" notification
   (tags `electric_plug,white_check_mark`). No cooldown needed — the
   power-loss cooldown already limits flapping pairs; but suppress the
