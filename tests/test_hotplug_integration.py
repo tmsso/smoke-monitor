@@ -83,6 +83,9 @@ def _patch(monkeypatch):
     monkeypatch.setattr(monitor.sd, "InputStream", FakeStream)
     monkeypatch.setattr(monitor.sd, "query_devices", lambda *a, **k: FAKE_DEVICES)
     monkeypatch.setattr(monitor.Notifier, "send", lambda *a, **k: True)
+    # Real sysfs would make results depend on the test machine: on battery,
+    # start-on-battery / low-battery alerts would join the counted sends.
+    monkeypatch.setattr(monitor, "_read_ac_online", lambda: None)
 
 
 def _run_run(seconds):
