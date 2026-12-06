@@ -12,7 +12,12 @@ permissions:
 
 jobs:
   pytest:
-    runs-on: ubuntu-latest
+    # Pinned: ubuntu-latest became 26.04 in Nov 2026, whose PortAudio 19.7
+    # fails Pa_Initialize (so `import sounddevice` fails) when no PulseAudio
+    # server is running — every test importing monitor.py errored. 24.04
+    # (PortAudio 19.6) is the last known-green image. Revisit before its
+    # GitHub retirement, e.g. by starting a dummy audio server in CI.
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
