@@ -123,6 +123,7 @@ from monitor import NearMissReporter  # noqa: E402
 class _Spy:
     def __init__(self):
         self.calls = []
+        self.buffer = None
 
     def record_nearmiss(self, n):
         self.calls.append(("record", n))
