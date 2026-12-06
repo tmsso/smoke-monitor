@@ -106,7 +106,34 @@ post_seconds = 10
 Files are named `YYYYmmdd-HHMMSS-hit.wav` (mono, 16-bit, `sample_rate` Hz). A
 sustained alarm produces one file, not one per window — a new clip only starts
 once confirmation has dropped and re-triggered. When `enabled = false` nothing
-is buffered or written.
+is written (audio is only buffered in memory if a clip attachment below is on).
+
+## Near-misses and audio clips
+
+A **near-miss** is a burst of alarm-band sound that got close to an alarm
+(`[detection] ambiguous_windows = 3` hits) but never confirmed. It's reported
+once the burst has fully passed (up to ~8 s after the last beep): a log line,
+plus `YYYYmmdd-HHMMSS-nearmiss.wav` when recording is on. At most one per
+`ambiguous_cooldown_minutes`. Set `ambiguous_windows = 0` to turn it off.
+
+```toml
+[notification]
+ambiguous_cooldown_minutes = 30
+notify_on_ambiguous = false   # push a "near-miss" notification (normal priority)
+attach_on_alert = false       # follow-up push with a ≤15 s clip after a smoke alert
+attach_on_ambiguous = false   # attach the clip to near-miss pushes
+```
+
+Near-miss pushes are off by default: everyday noise sometimes crosses the
+detection threshold, so check the log lines (or recordings) for a while before
+turning them on.
+
+**Privacy — read before enabling attachments.** A clip is up to 15 s of room
+audio, uploaded to the ntfy server. Anyone who knows (or guesses) the topic
+can download it until the server deletes it (3 hours on ntfy.sh). Use a
+high-entropy topic (or an access token, `NTFY_TOKEN`), and tell the people
+who live there that alarm-like sounds may be sent off the device. If an
+upload fails, the text notification is sent without the clip.
 
 ## Install as systemd service
 

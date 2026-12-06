@@ -51,15 +51,44 @@ class Notifier:
             logger.warning("Health check ping failed: %s", msg)
             return False
 
+    def _send_attachment(self, message, title, tags, priority, data: bytes, filename: str) -> bool:
+        """PUT `data` as a file attachment. The text fields go in query
+        parameters, not headers: with a file body ntfy takes the message from
+        headers/params, and httpx only allows ASCII in headers while some of
+        our messages contain "…" or "—". Query params are UTF-8 safe."""
+        try:
+            resp = self._client.put(
+                self.url, content=data,
+                params={"message": message, "title": title, "tags": tags,
+                        "priority": priority, "filename": filename},
+            )
+            resp.raise_for_status()
+            logger.info("Notification sent with %s (%d KB): %s", filename, len(data) // 1024, message)
+            return True
+        except Exception as e:
+            logger.error("Failed to upload attachment: %s", self._redact(str(e)))
+            return False
+
     def _redact(self, text: str) -> str:
         """The topic is the secret on ntfy.sh — keep it out of log lines
         (httpx error messages embed the full request URL)."""
         return text.replace(self._topic, "<topic>")
 
-    def send(self, message: str = "", title: str = "SMOKE ALARM", tags: str = "rotating_light,fire", priority: str = "urgent") -> bool:
-        """POST one notification. Returns True on a 2xx, False on any failure."""
+    def send(self, message: str = "", title: str = "SMOKE ALARM", tags: str = "rotating_light,fire",
+             priority: str = "urgent", attachment: bytes | None = None,
+             filename: str = "clip.wav") -> bool:
+        """Send one notification. Returns True on a 2xx, False on any failure.
+
+        With `attachment`, the bytes are uploaded as a file (ntfy `PUT`); if
+        that fails (e.g. 413 too large, 5xx) the plain text is sent instead,
+        so a failed upload never loses the message itself.
+        """
         if not message:
             message = f"Smoke alarm detected on {_HOSTNAME}!"
+        if attachment is not None:
+            if self._send_attachment(message, title, tags, priority, attachment, filename):
+                return True
+            logger.warning("Attachment upload failed — sending the text without it")
         try:
             resp = self._client.post(
                 self.url,

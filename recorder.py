@@ -10,6 +10,7 @@ Off by default (`[recording] enabled = false`). The pre-buffer is a shared
 so an attachment has audio even with recording off. With everything off,
 nothing is buffered.
 """
+import io
 import logging
 import os
 import math
@@ -33,6 +34,18 @@ def buffer_needed(config: dict) -> bool:
     ntf = config.get("notification", {}) or {}
     return bool(rec.get("enabled", False) or ntf.get("attach_on_alert", False)
                 or ntf.get("attach_on_ambiguous", False))
+
+
+def wav_bytes(audio: np.ndarray, sample_rate: int) -> bytes:
+    """Encode float audio (-1..1) as an in-memory mono 16-bit WAV."""
+    pcm = (np.clip(audio, -1.0, 1.0) * 32767.0).astype("<i2")
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(sample_rate)
+        w.writeframes(pcm.tobytes())
+    return buf.getvalue()
 
 
 class RollingBuffer:
@@ -167,15 +180,11 @@ class Recorder:
             logger.error("Failed to write recording %s: %s", path, e)
 
     def _write_wav(self, path: Path, audio: np.ndarray) -> None:
-        pcm = (np.clip(audio, -1.0, 1.0) * 32767.0).astype("<i2")
         # Created 0600 from the start (not chmod'ed after) so the clip is never
         # briefly world-readable; O_EXCL also refuses to clobber an existing file.
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "wb") as f, wave.open(f, "wb") as w:
-            w.setnchannels(1)
-            w.setsampwidth(2)
-            w.setframerate(self.sample_rate)
-            w.writeframes(pcm.tobytes())
+        with os.fdopen(fd, "wb") as f:
+            f.write(wav_bytes(audio, self.sample_rate))
 
     def _prune(self) -> None:
         files = sorted(self.dir.glob("*.wav"))

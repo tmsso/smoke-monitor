@@ -66,3 +66,8 @@ healthcheck_interval_minutes = 5
 # only after checking near-miss log lines / recordings for false positives.
 ambiguous_cooldown_minutes = 30
 notify_on_ambiguous = false
+# Attach a WAV clip (≤ 15 s of room audio) to notifications. Off by default:
+# the clip is uploaded to the ntfy server and anyone who knows the topic can
+# download it until the server expires it (3 h on ntfy.sh). See README.
+attach_on_alert = false       # follow-up clip after the urgent smoke alert
+attach_on_ambiguous = false   # clip on near-miss pushes (needs notify_on_ambiguous)

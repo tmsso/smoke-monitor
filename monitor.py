@@ -18,7 +18,7 @@ from audio_devices import (
 )
 from detector import SmokeDetector
 from notifier import AlertSender, Notifier
-from recorder import Recorder, RollingBuffer
+from recorder import CLIP_MAX_SECONDS, Recorder, RollingBuffer, wav_bytes
 
 # No audio window for this long ⇒ the device stopped delivering (unplug that
 # PortAudio didn't raise on). ~10 missed 0.5 s windows; not user-configurable.
@@ -192,6 +192,18 @@ def cooldown_elapsed(last: float | None, now: float, seconds: float) -> bool:
     return last is None or now - last >= seconds
 
 
+def clip_attachment(buffer, n_windows: int, sample_rate: int, label: str) -> dict:
+    """Notifier.send kwargs attaching the last `n_windows` of buffered audio
+    as a WAV, or {} if the buffer holds nothing. Encoding 15 s is a few ms of
+    in-memory work, so it's fine on the audio thread; the upload itself
+    happens on the sender thread."""
+    windows = buffer.last(n_windows)
+    if not windows:
+        return {}
+    return {"attachment": wav_bytes(np.concatenate(windows), sample_rate),
+            "filename": f"{label}-{datetime.now():%Y%m%d-%H%M%S}.wav"}
+
+
 class NearMissReporter:
     """Handles a detector near-miss: log, record, optionally notify — at most
     once per `ambiguous_cooldown_minutes`, and never the urgent smoke alert.
@@ -201,7 +213,9 @@ class NearMissReporter:
         ntf = config["notification"]
         self._cooldown = ntf.get("ambiguous_cooldown_minutes", 30) * 60
         self._notify = bool(ntf.get("notify_on_ambiguous", False))
+        self._attach = bool(ntf.get("attach_on_ambiguous", False))
         self._window_seconds = config["audio"]["window_seconds"]
+        self._sample_rate = config["audio"]["sample_rate"]
         self._recorder, self._sender, self._clock = recorder, sender, clock
         self._last: float | None = None
 
@@ -216,9 +230,14 @@ class NearMissReporter:
         logger.warning("Near-miss: alarm-band burst over %.1fs did not confirm", seconds)
         self._recorder.record_nearmiss(episode_windows)
         if self._notify:
+            extra = {}
+            if self._attach:
+                # The burst plus 1 s before it (same span as the near-miss WAV).
+                extra = clip_attachment(self._recorder.buffer, episode_windows + 2,
+                                        self._sample_rate, "nearmiss")
             self._sender.send(
                 message=f"Possible alarm sound ({seconds:.0f}s burst) that did not confirm.",
-                title="Smoke monitor: near-miss", tags="ear", priority="default",
+                title="Smoke monitor: near-miss", tags="ear", priority="default", **extra,
             )
         return True
 
@@ -257,6 +276,8 @@ def run(config_path: str = "config.toml", testing: bool = False, stop_event=None
     current_device, devices = pick_device()
 
     cooldown_seconds = config["notification"]["cooldown_minutes"] * 60
+    attach_on_alert = bool(config["notification"].get("attach_on_alert", False))
+    alert_clip_windows = int(CLIP_MAX_SECONDS / config["audio"]["window_seconds"])
     power_cooldown_seconds = config["notification"].get("power_loss_cooldown_minutes", 30) * 60
 
     window_seconds = config["audio"]["window_seconds"]
@@ -370,6 +391,15 @@ def run(config_path: str = "config.toml", testing: bool = False, stop_event=None
                     outcome = sender.smoke()
                     if outcome == "queued":
                         logger.warning("ALARM DETECTED — sending notification")
+                        if attach_on_alert:
+                            # A separate, lower-rank follow-up: the text alert
+                            # always goes first and never waits on an upload.
+                            clip = clip_attachment(audio_buffer, alert_clip_windows,
+                                                   sample_rate, "alarm")
+                            if clip:
+                                sender.send(message="Audio from just before the alarm confirmed.",
+                                            title="SMOKE ALARM — audio clip",
+                                            tags="rotating_light,loud_sound", priority="high", **clip)
                     elif outcome == "cooldown":
                         logger.info("Alarm detected but in cooldown (%ds remaining)",
                                     sender.cooldown_remaining())
