@@ -18,7 +18,7 @@ from audio_devices import (
 )
 from detector import SmokeDetector
 from notifier import AlertSender, Notifier
-from recorder import Recorder
+from recorder import Recorder, RollingBuffer
 
 # No audio window for this long ⇒ the device stopped delivering (unplug that
 # PortAudio didn't raise on). ~10 missed 0.5 s windows; not user-configurable.
@@ -196,7 +196,10 @@ def run(config_path: str = "config.toml", testing: bool = False, stop_event=None
     config = load_config(config_path)
     detector = SmokeDetector(config, testing=testing)
     notifier = Notifier(config)
-    recorder = Recorder(config)
+    # Recent audio, shared by the recorder and clip attachments; filled (by
+    # recorder.feed) only when one of them is enabled.
+    audio_buffer = RollingBuffer(config)
+    recorder = Recorder(config, buffer=audio_buffer)
 
     sample_rate = config["audio"]["sample_rate"]
     window_size = int(sample_rate * config["audio"]["window_seconds"])
