@@ -106,6 +106,9 @@ class PowerWatcher:
     AC / capacity values.
 
     - AC loss: one alert, rate-limited by power_loss_cooldown_minutes.
+    - AC restored: low-priority notice, only if a loss alert was sent and
+      not yet paired with a restore — so alerts always come in loss/restore
+      pairs and a loss swallowed by the cooldown gets no orphan "restored".
     - Low battery (on battery only): one alert per threshold crossing —
       low_battery_percent (high priority), then 10 % and 5 % (urgent). The
       sent-flags reset when AC returns. low_battery_percent = 0 turns it off.
@@ -122,6 +125,7 @@ class PowerWatcher:
         self._thresholds = sorted({t for t in (low, 10, 5) if 0 < t <= low}, reverse=True)
         self._battery_sent: set[int] = set()
         self._last_loss: float | None = None
+        self._loss_unpaired = False
         self.previous_ac: bool | None = None
 
     def start(self, ac: bool, now: float) -> list[dict]:
@@ -131,6 +135,7 @@ class PowerWatcher:
             return []
         logger.warning("Started on battery power — sending notification")
         self._last_loss = now
+        self._loss_unpaired = True
         return [dict(self.LOSS)]
 
     def step(self, ac: bool, capacity: int | None, now: float) -> list[dict]:
@@ -138,11 +143,17 @@ class PowerWatcher:
         if self.previous_ac and not ac:
             if cooldown_elapsed(self._last_loss, now, self._cooldown):
                 self._last_loss = now
+                self._loss_unpaired = True
                 logger.warning("AC power lost — sending notification")
                 out.append(dict(self.LOSS))
             else:
                 remaining = int(self._cooldown - (now - self._last_loss))
                 logger.info("Power loss detected but in cooldown (%ds remaining)", remaining)
+        if ac and self.previous_ac is False and self._loss_unpaired:
+            self._loss_unpaired = False
+            logger.info("AC power restored — sending notification")
+            out.append({"message": "AC power restored.", "title": "Power restored",
+                        "tags": "electric_plug,white_check_mark", "priority": "low"})
         if ac:
             self._battery_sent.clear()
         elif capacity is not None:
