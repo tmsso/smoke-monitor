@@ -166,3 +166,51 @@ def test_recordings_are_owner_only(tmp_path):
     assert stat.S_IMODE(d.stat().st_mode) == 0o700
     files = list(d.glob("*.wav"))
     assert files and all(stat.S_IMODE(f.stat().st_mode) == 0o600 for f in files)
+
+
+# --- Rolling buffer (Batch 2) -------------------------------------------------
+
+from recorder import CLIP_MAX_SECONDS, RollingBuffer  # noqa: E402
+
+
+def _cfg(tmp, rec_enabled=False, **notification):
+    c = _config(tmp, enabled=rec_enabled)
+    c["notification"] = notification
+    return c
+
+
+def test_buffer_stays_empty_when_nothing_needs_it(tmp_path):
+    rec = Recorder(_cfg(tmp_path))
+    for _ in range(50):
+        rec.feed(_win(0.5), confirmed=False)
+    assert not rec.buffer.active
+    assert len(rec.buffer) == 0
+
+
+def test_buffer_fills_with_recording_off_but_attachment_on(tmp_path):
+    rec = Recorder(_cfg(tmp_path, attach_on_ambiguous=True))
+    for i in range(100):
+        rec.feed(_win(i / 1000), confirmed=False)
+    assert rec.buffer.active
+    # Capped at the longest clip, oldest dropped first.
+    assert len(rec.buffer) == int(CLIP_MAX_SECONDS / WIN_S)
+    assert rec.buffer.last(1)[0][0] == np.float32(0.099)
+    # Recording is still off: nothing written.
+    assert not (tmp_path / "recordings").exists()
+
+
+def test_clip_returns_last_seconds_and_caps_length(tmp_path):
+    buf = RollingBuffer(_cfg(tmp_path, attach_on_alert=True))
+    assert buf.clip(3).size == 0  # empty before any audio
+    for i in range(40):
+        buf.append(_win(i))
+    clip = buf.clip(2)
+    assert clip.size == 4 * WIN and clip[0] == 36 and clip[-1] == 39
+    assert buf.clip(999).size == int(CLIP_MAX_SECONDS / WIN_S) * WIN
+
+
+def test_shared_buffer_is_the_recorders_pre_buffer(tmp_path):
+    buf = RollingBuffer(_cfg(tmp_path, rec_enabled=True))
+    rec = Recorder(_cfg(tmp_path, rec_enabled=True), buffer=buf)
+    rec.feed(_win(0.3), confirmed=False)
+    assert rec.buffer is buf and len(buf) == 1

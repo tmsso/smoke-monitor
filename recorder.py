@@ -5,9 +5,10 @@ few seconds from *before* the alarm confirmed, then appends `post_seconds` of
 live audio and writes a mono 16-bit WAV. Oldest files beyond `max_files` are
 pruned.
 
-Off by default (`[recording] enabled = false`); when off, `feed()` is a no-op
-and nothing is buffered. The pre-buffer here is intentionally sized only for
-recording — Batch 2's listen-in will resize/repurpose it.
+Off by default (`[recording] enabled = false`). The pre-buffer is a shared
+`RollingBuffer`: it fills whenever recording *or* a clip attachment is enabled,
+so an attachment has audio even with recording off. With everything off,
+nothing is buffered.
 """
 import logging
 import os
@@ -21,9 +22,58 @@ import numpy as np
 
 logger = logging.getLogger(__name__)
 
+# Longest clip ever attached to a notification: 15 s of 16 kHz mono 16-bit WAV
+# is ~480 KB, well under ntfy.sh's attachment limit.
+CLIP_MAX_SECONDS = 15.0
+
+
+def buffer_needed(config: dict) -> bool:
+    """True if any feature reads recent audio: recording or an attachment."""
+    rec = config.get("recording", {}) or {}
+    ntf = config.get("notification", {}) or {}
+    return bool(rec.get("enabled", False) or ntf.get("attach_on_alert", False)
+                or ntf.get("attach_on_ambiguous", False))
+
+
+class RollingBuffer:
+    """The last few seconds of audio windows, shared by the recorder and
+    clip attachments.
+
+    Capacity is `max(pre_seconds, CLIP_MAX_SECONDS)`: big enough for both
+    users (~30 windows = ~1 MB of float32 at 16 kHz). Inactive (append is a
+    no-op, nothing held) unless `buffer_needed(config)`.
+    """
+
+    def __init__(self, config: dict, buffer: RollingBuffer | None = None):
+        rec = config.get("recording", {}) or {}
+        window_seconds = float(config["audio"]["window_seconds"])
+        seconds = max(float(rec.get("pre_seconds", 5)), CLIP_MAX_SECONDS)
+        self.active = buffer_needed(config)
+        self.window_seconds = window_seconds
+        self._windows = deque(maxlen=max(1, math.ceil(seconds / window_seconds)))
+
+    def append(self, window: np.ndarray) -> None:
+        if self.active:
+            self._windows.append(window.copy())
+
+    def last(self, n: int) -> list[np.ndarray]:
+        """The most recent `n` windows (fewer if not filled yet), oldest first."""
+        if n <= 0:
+            return []
+        return list(self._windows)[-n:]
+
+    def clip(self, seconds: float) -> np.ndarray:
+        """The last `seconds` of audio as one array (empty if nothing held)."""
+        n = math.ceil(min(seconds, CLIP_MAX_SECONDS) / self.window_seconds)
+        windows = self.last(n)
+        return np.concatenate(windows) if windows else np.zeros(0, dtype=np.float32)
+
+    def __len__(self) -> int:
+        return len(self._windows)
+
 
 class Recorder:
-    def __init__(self, config: dict):
+    def __init__(self, config: dict, buffer: RollingBuffer | None = None):
         rec = config.get("recording", {}) or {}
         self.enabled = bool(rec.get("enabled", False))
         self.dir = Path(rec.get("dir", "recordings"))
@@ -34,8 +84,10 @@ class Recorder:
         self.sample_rate = int(config["audio"]["sample_rate"])
         window_seconds = float(config["audio"]["window_seconds"])
 
-        pre_windows = max(1, math.ceil(pre_seconds / window_seconds))
-        self._pre = deque(maxlen=pre_windows)
+        self._pre_windows = max(1, math.ceil(pre_seconds / window_seconds))
+        # Shared with clip attachments (monitor.run passes one in); standalone
+        # use (tests, replay) gets its own.
+        self.buffer = buffer if buffer is not None else RollingBuffer(config)
         self._post_target = max(1, math.ceil(post_seconds / window_seconds))
 
         # A capture in progress is a list of windows; None means idle. `_armed`
@@ -53,8 +105,13 @@ class Recorder:
             )
 
     def feed(self, window: np.ndarray, confirmed: bool) -> None:
-        """Call once per processed audio window, with the detector's confirmed bool."""
+        """Call once per processed audio window, with the detector's confirmed bool.
+
+        Also appends the window to the shared rolling buffer (a no-op when no
+        feature needs it), so callers feed every window here exactly once.
+        """
         if not self.enabled:
+            self.buffer.append(window)
             return
 
         if self._capturing is not None:
@@ -66,13 +123,13 @@ class Recorder:
             if self._armed and self._capturing is None:
                 # pre-buffer holds the windows *before* this one; add this one
                 # (the trigger window) explicitly, then run for post_target more.
-                self._capturing = list(self._pre) + [window.copy()]
+                self._capturing = self.buffer.last(self._pre_windows) + [window.copy()]
                 self._capture_target = len(self._capturing) + self._post_target
                 self._armed = False
         else:
             self._armed = True
 
-        self._pre.append(window.copy())
+        self.buffer.append(window)
 
     def _flush(self, label: str) -> None:
         windows, self._capturing = self._capturing, None
