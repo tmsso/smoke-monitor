@@ -32,6 +32,11 @@ energy_ratio_threshold = 0.35
 # lined up with the windows (only 3/8 hit).
 confirm_windows = 5
 confirm_out_of = 16
+# Near-miss: a burst that reached this many hits in the history but never
+# confirmed is logged (and recorded, if [recording] is on) once the history is
+# clear again — up to 8 s after the last beep. Must be < confirm_windows;
+# 0 disables. Tuned on synthetic signals only so far.
+ambiguous_windows = 3
 
 [recording]
 # Save a WAV around every confirmed detection, including a few seconds from
@@ -55,3 +60,9 @@ heartbeat_time = "09:00"
 # Dead-man's switch: if the HEALTHCHECK_URL env var is set (see .env.example),
 # GET it this often while healthy. Unset = off, no network calls.
 healthcheck_interval_minutes = 5
+# Near-misses (see [detection] ambiguous_windows): at most one per this many
+# minutes is reported. Push notifications for them are off by default — the
+# room's background noise crosses the threshold now and then, so turn this on
+# only after checking near-miss log lines / recordings for false positives.
+ambiguous_cooldown_minutes = 30
+notify_on_ambiguous = false

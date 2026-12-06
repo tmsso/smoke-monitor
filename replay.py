@@ -74,6 +74,7 @@ def replay_file(path: str, config: dict) -> int:
 
     detector = SmokeDetector(config, testing=False)
     fired_at = None
+    near_misses: list[float] = []
     print(f"# {path}: {framerate} Hz, {n_channels}ch, {len(samples) / framerate:.1f}s, "
           f"{n_windows} windows")
     for i in range(n_windows):
@@ -86,9 +87,15 @@ def replay_file(path: str, config: dict) -> int:
         )
         if m.confirmed and fired_at is None:
             fired_at = t
+        if m.ambiguous:
+            near_misses.append(t)
+            print(f"           near-miss: unconfirmed burst over the last "
+                  f"{m.episode_windows * window_size / sample_rate:.1f}s")
 
     if fired_at is not None:
         print(f"\nalarm would have fired at t={fired_at:.1f}s")
     else:
         print("\nno alarm")
+    if near_misses:
+        print("near-miss reported at " + ", ".join(f"t={t:.1f}s" for t in near_misses))
     return 0
