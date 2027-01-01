@@ -31,53 +31,50 @@ def _decode(raw: bytes, sampwidth: int, n_channels: int) -> np.ndarray:
     return data
 
 
-def replay_file(path: str, config: dict) -> int:
-    """Replay `path` through the detector. Returns a process exit code."""
+def load_wav(path: str, config: dict) -> np.ndarray:
+    """Read a WAV as mono float32. Raises ValueError with a user-facing
+    message if it's missing, unreadable, at the wrong rate or too short."""
     sample_rate = config["audio"]["sample_rate"]
-    window_size = int(sample_rate * config["audio"]["window_seconds"])
-
-    wav_path = Path(path)
-    if not wav_path.is_file():
-        print(f"error: no such file: {path}", file=sys.stderr)
-        return 2
-
+    window_seconds = config["audio"]["window_seconds"]
+    if not Path(path).is_file():
+        raise ValueError(f"no such file: {path}")
     try:
-        with wave.open(str(wav_path), "rb") as w:
+        with wave.open(str(path), "rb") as w:
             framerate = w.getframerate()
             n_channels = w.getnchannels()
             sampwidth = w.getsampwidth()
             raw = w.readframes(w.getnframes())
     except (wave.Error, EOFError) as e:
-        print(f"error: not a readable WAV file: {path} ({e})", file=sys.stderr)
-        return 2
-
+        raise ValueError(f"not a readable WAV file: {path} ({e})") from e
     if framerate != sample_rate:
-        print(
-            f"error: {path} is {framerate} Hz but [audio] sample_rate is "
+        raise ValueError(
+            f"{path} is {framerate} Hz but [audio] sample_rate is "
             f"{sample_rate} Hz. Re-record at {sample_rate} Hz or change the "
-            f"config; replay does not resample.",
-            file=sys.stderr,
+            f"config; replay does not resample."
         )
-        return 2
+    samples = _decode(raw, sampwidth, n_channels)
+    if len(samples) < int(sample_rate * window_seconds):
+        raise ValueError(f"{path} is shorter than one {window_seconds}s window")
+    return samples
 
+
+def replay_file(path: str, config: dict) -> int:
+    """Replay `path` through the detector. Returns a process exit code."""
+    sample_rate = config["audio"]["sample_rate"]
+    window_size = int(sample_rate * config["audio"]["window_seconds"])
     try:
-        samples = _decode(raw, sampwidth, n_channels)
+        samples = load_wav(path, config)
     except ValueError as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
-
     n_windows = len(samples) // window_size
-    if n_windows == 0:
-        print(f"error: {path} is shorter than one {config['audio']['window_seconds']}s window",
-              file=sys.stderr)
-        return 2
 
     detector = SmokeDetector(config, testing=False)
     fired_at = None
     near_misses: list[float] = []
     possible_at: list[float] = []
     t3_seen = False
-    print(f"# {path}: {framerate} Hz, {n_channels}ch, {len(samples) / framerate:.1f}s, "
+    print(f"# {path}: {sample_rate} Hz, {len(samples) / sample_rate:.1f}s, "
           f"{n_windows} windows")
     for i in range(n_windows):
         window = samples[i * window_size:(i + 1) * window_size]

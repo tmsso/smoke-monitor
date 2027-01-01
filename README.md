@@ -88,6 +88,20 @@ re-run to see a tuning change land:
 python monitor.py --replay recordings/20260904-143012-hit.wav
 ```
 
+**Calibrate to your alarm.** `--calibrate [seconds]` (default 30) listens while
+you press the alarm's test button, then prints the strongest frequency bands,
+suggested `[detection]` settings, and whether it heard the three-beep pattern.
+With recording on it also saves the audio. Or analyse a recording you already
+have:
+
+```bash
+python monitor.py --calibrate
+python monitor.py --calibrate-from recordings/20260904-143012-hit.wav
+```
+
+It only prints suggestions; put the ones you want in `config.local.toml`. If
+it can't open the mic because the service is using it, use `--calibrate-from`.
+
 ## Local settings
 
 Don't edit `config.toml` for one machine: a locally modified tracked file can
