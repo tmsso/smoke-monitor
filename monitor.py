@@ -17,7 +17,7 @@ from audio_devices import (
     select_input_device,
 )
 from detector import SmokeDetector
-from notifier import AlertSender, Notifier
+from notifier import SMOKE_MESSAGE, AlertSender, Notifier
 from recorder import CLIP_MAX_SECONDS, Recorder, RollingBuffer, wav_bytes
 
 # No audio window for this long ⇒ the device stopped delivering (unplug that
@@ -253,13 +253,15 @@ def heartbeat_status(stats: dict) -> tuple[str, str, str, str]:
     """Build the heartbeat from health stats → (title, message, priority, tags).
 
     `stats` keys: device, windows, overflows, peak_ratio (all since the last
-    heartbeat), silent, stalled, worker_alive. Any problem turns the
+    heartbeat), silent, stalled, worker_alive; optional peak_at. Any problem turns the
     heartbeat into a louder DEGRADED message instead of a blanket "OK".
     """
     problems = health_problems(stats)
+    peak_at = stats.get("peak_at")
+    at = f" at {peak_at:%H:%M}" if peak_at else ""
     details = (
         f"Mic: {stats['device']}. Since last heartbeat: {stats['windows']} windows "
-        f"analysed, peak band ratio {stats['peak_ratio']:.2f}, "
+        f"analysed, peak band ratio {stats['peak_ratio']:.2f}{at}, "
         f"{stats['overflows']} input overflows."
     )
     if problems:
@@ -337,6 +339,55 @@ def clip_attachment(buffer, n_windows: int, sample_rate: int, label: str) -> dic
             "filename": f"{label}-{datetime.now():%Y%m%d-%H%M%S}.wav"}
 
 
+class AlarmReporter:
+    """Explains alarms: what was heard (for the alert and the log), and a
+    follow-up once the sound has stopped. Called on the audio thread; only
+    ever enqueues."""
+
+    def __init__(self, config: dict, sender):
+        self._window_seconds = config["audio"]["window_seconds"]
+        self._sender = sender
+        self._alerted = False  # the burst in progress has queued a smoke alert
+
+    def alert_message(self, metrics) -> str:
+        """Text for the smoke alert, or "" for the default one. Never raises:
+        a formatting bug must not be able to stop the alert itself."""
+        try:
+            e = metrics.episode
+            if e is None:  # --test mode keeps no history
+                return ""
+            seconds = e.sound_windows * self._window_seconds
+            return (f"{SMOKE_MESSAGE} Heard a {e.peak_hz:.0f} Hz tone: {e.hits} hits in "
+                    f"{seconds:.0f} s, peak strength {e.peak_ratio:.0%}.")
+        except Exception:
+            logger.exception("Could not describe the alarm — sending the plain alert")
+            return ""
+
+    def alerted(self) -> None:
+        self._alerted = True
+
+    def window(self, metrics) -> None:
+        """Call for every window, after the alert path."""
+        if not metrics.ended:
+            return
+        alerted, self._alerted = self._alerted, False
+        e = metrics.episode
+        if not e.confirmed:
+            return
+        seconds = e.sound_windows * self._window_seconds
+        logger.warning("Alarm sound ended after %.1fs: %s, pattern %s",
+                       seconds, e.describe(), e.pattern)
+        if alerted:
+            # Deliberately not "all clear": the alarm (or the mic) may have
+            # failed, and the monitor can't see smoke.
+            self._sender.send(
+                message=f"The alarm sound is no longer heard; it lasted {seconds:.0f} s "
+                        f"({e.hits} hits, peak {e.peak_ratio:.0%} at {e.peak_hz:.0f} Hz). "
+                        "This does not mean it's safe: please check.",
+                title="Alarm sound stopped", tags="mute", priority="default",
+            )
+
+
 class NearMissReporter:
     """Handles a detector near-miss: log, record, optionally notify — at most
     once per `ambiguous_cooldown_minutes`, and never the urgent smoke alert.
@@ -352,7 +403,7 @@ class NearMissReporter:
         self._recorder, self._sender, self._clock = recorder, sender, clock
         self._last: float | None = None
 
-    def report(self, episode_windows: int) -> bool:
+    def report(self, episode_windows: int, episode=None) -> bool:
         """Returns True if reported, False if suppressed by the cooldown."""
         now = self._clock()
         if not cooldown_elapsed(self._last, now, self._cooldown):
@@ -360,7 +411,8 @@ class NearMissReporter:
             return False
         self._last = now
         seconds = episode_windows * self._window_seconds
-        logger.warning("Near-miss: alarm-band burst over %.1fs did not confirm", seconds)
+        detail = f" ({episode.describe()}, pattern {episode.pattern})" if episode else ""
+        logger.warning("Near-miss: alarm-band burst over %.1fs did not confirm%s", seconds, detail)
         self._recorder.record_nearmiss(episode_windows)
         if self._notify:
             extra = {}
@@ -432,6 +484,7 @@ def run(config_path: str = "config.toml", testing: bool = False, stop_event=None
         windows_processed = 0
         windows_total = 0  # never reset; the health-check ping diffs it
         peak_ratio = 0.0
+        peak_at = None
         overflows = 0
         # Since the last hourly overflow log line.
         overflows_unlogged = 0
@@ -516,12 +569,14 @@ def run(config_path: str = "config.toml", testing: bool = False, stop_event=None
                 health.windows_total += 1
                 if metrics.ratio > health.peak_ratio:
                     health.peak_ratio = metrics.ratio
+                    health.peak_at = datetime.now()
                 recorder.feed(frame, confirmed)
                 if confirmed:
                     # Enqueue only — delivery, retries and the cooldown live on the
                     # sender thread so this loop never waits on the network.
-                    outcome = sender.smoke()
+                    outcome = sender.smoke(message=alarm.alert_message(metrics))
                     if outcome == "queued":
+                        alarm.alerted()
                         logger.warning("ALARM DETECTED — sending notification")
                         if attach_on_alert:
                             # A separate, lower-rank follow-up: the text alert
@@ -535,10 +590,11 @@ def run(config_path: str = "config.toml", testing: bool = False, stop_event=None
                     elif outcome == "cooldown":
                         logger.info("Alarm detected but in cooldown (%ds remaining)",
                                     sender.cooldown_remaining())
-                # After the smoke path on purpose: nothing near-miss related may
-                # stand between a confirmed window and the urgent alert.
+                # After the smoke path on purpose: nothing here may stand
+                # between a confirmed window and the urgent alert.
+                alarm.window(metrics)
                 if metrics.ambiguous:
-                    near_miss.report(metrics.episode_windows)
+                    near_miss.report(metrics.episode_windows, metrics.episode)
                 # Stamped on success only: a detector failing on every window
                 # goes "stuck" and gets the process restarted.
                 health.last_processed_ts = time.monotonic()
@@ -554,6 +610,7 @@ def run(config_path: str = "config.toml", testing: bool = False, stop_event=None
         stop_event = threading.Event()
     sender = AlertSender(notifier, stop_event, cooldown_seconds).start()
     near_miss = NearMissReporter(config, recorder, sender)
+    alarm = AlarmReporter(config, sender)
 
     def power_monitor_loop():
         watcher = PowerWatcher(config)
@@ -580,6 +637,7 @@ def run(config_path: str = "config.toml", testing: bool = False, stop_event=None
             "windows": windows,
             "overflows": health.overflows,
             "peak_ratio": health.peak_ratio,
+            "peak_at": health.peak_at,
             "silent": health.consecutive_silent >= silence_warn_after,
             "stalled": last_ts is None or time.monotonic() - last_ts > STREAM_STALL_SECONDS,
             "worker_alive": worker.is_alive(),
@@ -629,6 +687,7 @@ def run(config_path: str = "config.toml", testing: bool = False, stop_event=None
             stats = health_snapshot(health.windows_processed)
             health.windows_processed = 0
             health.peak_ratio = 0.0
+            health.peak_at = None
             health.overflows = 0
             title, message, priority, tags = heartbeat_status(stats)
             sender.send(message=message, title=title, tags=tags, priority=priority)

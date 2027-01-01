@@ -7,6 +7,42 @@ import numpy as np
 logger = logging.getLogger(__name__)
 
 
+# Longest hit/miss pattern kept per episode (60 s of 0.5 s windows), so a
+# long alarm can't grow the log line without bound.
+PATTERN_MAX = 120
+
+
+@dataclass
+class Episode:
+    """One burst of alarm-band sound: from the first hit until the history is
+    all misses again. Filled in live; complete once `WindowMetrics.ended`."""
+
+    windows: int = 0         # length so far, including the trailing misses
+    sound_windows: int = 0   # first hit → latest hit: how long it was heard
+    hits: int = 0            # total hits
+    peak_hits: int = 0       # most hits in the history at once
+    peak_ratio: float = 0.0
+    peak_hz: float = 0.0     # strongest in-band frequency at the peak ratio
+    confirmed: bool = False
+    pattern: str = ""        # one char per window: X = hit, . = miss
+
+    def add(self, hit: bool, hits: int, confirmed: bool, ratio: float, hz: float) -> None:
+        self.windows += 1
+        if len(self.pattern) < PATTERN_MAX:
+            self.pattern += "X" if hit else "."
+        if hit:
+            self.hits += 1
+            self.sound_windows = self.windows
+            if ratio > self.peak_ratio:
+                self.peak_ratio, self.peak_hz = ratio, hz
+        self.peak_hits = max(self.peak_hits, hits)
+        self.confirmed |= confirmed
+
+    def describe(self) -> str:
+        return (f"{self.hits} hits in {self.sound_windows} windows, "
+                f"peak strength {self.peak_ratio:.0%} at {self.peak_hz:.0f} Hz")
+
+
 @dataclass
 class WindowMetrics:
     """Per-window detector output, for the live dashboard and offline replay.
@@ -27,6 +63,9 @@ class WindowMetrics:
     # of >= ambiguous_windows hits has fully left the history.
     ambiguous: bool = False
     episode_windows: int = 0  # length of that burst, first hit → now (when ambiguous)
+    band_hz: float = 0.0      # strongest frequency inside the alarm band
+    episode: Episode | None = None  # the burst this window belongs to, if any
+    ended: bool = False       # this window closed `episode`
 
 
 class SmokeDetector:
@@ -52,11 +91,7 @@ class SmokeDetector:
             )
 
         self._history = deque(maxlen=self.confirm_out_of)
-        # Current "episode": from the first hit until the history is all
-        # misses again. None = no episode in progress.
-        self._episode_len: int | None = None
-        self._episode_peak = 0
-        self._episode_confirmed = False
+        self._episode: Episode | None = None  # None = no burst in progress
 
     def process_window(self, samples: np.ndarray) -> bool:
         """Feed one audio window; returns True if alarm pattern confirmed.
@@ -77,9 +112,11 @@ class SmokeDetector:
         if total_energy == 0.0:
             ratio = 0.0
             dominant_hz = 0.0
+            band_hz = 0.0
         else:
             band_mask = (freqs >= self.freq_low) & (freqs <= self.freq_high)
             ratio = float(np.sum(power[band_mask]) / total_energy)
+            band_hz = float(freqs[band_mask][int(np.argmax(power[band_mask]))]) if np.any(band_mask) else 0.0
             # Ignore DC / sub-audible rumble when picking the dominant tone —
             # otherwise a quiet room reports 0 Hz, which is useless for tuning.
             audible = power.copy()
@@ -98,7 +135,7 @@ class SmokeDetector:
                 ratio=ratio, dominant_hz=dominant_hz, hit=hit,
                 confirm_hits=0, confirm_len=0,
                 confirm_needed=self.confirm_windows, confirm_out_of=self.confirm_out_of,
-                confirmed=hit,
+                confirmed=hit, band_hz=band_hz,
             )
 
         self._history.append(hit)
@@ -107,7 +144,10 @@ class SmokeDetector:
         # the same evidence whether 6 or 16 windows have been seen, and the
         # old condition made the first confirm_out_of windows (8 s) blind.
         confirmed = hits >= self.confirm_windows
-        ambiguous, episode_windows = self._track_episode(hit, hits, confirmed)
+        episode, ended = self._track_episode(hit, hits, confirmed, ratio, band_hz)
+        ambiguous = (ended and self.ambiguous_windows > 0
+                     and episode.peak_hits >= self.ambiguous_windows
+                     and not episode.confirmed)
         logger.debug(
             "band ratio=%.3f threshold=%.3f hit=%s | confirm %d/%d hits (need %d/%d)",
             ratio, self.energy_threshold, hit,
@@ -117,32 +157,29 @@ class SmokeDetector:
             ratio=ratio, dominant_hz=dominant_hz, hit=hit,
             confirm_hits=hits, confirm_len=len(self._history),
             confirm_needed=self.confirm_windows, confirm_out_of=self.confirm_out_of,
-            confirmed=confirmed, ambiguous=ambiguous, episode_windows=episode_windows,
+            confirmed=confirmed, ambiguous=ambiguous,
+            episode_windows=episode.windows if ambiguous else 0,
+            band_hz=band_hz, episode=episode, ended=ended,
         )
 
-    def _track_episode(self, hit: bool, hits: int, confirmed: bool) -> tuple[bool, int]:
-        """Advance the episode state; return (ambiguous, episode_windows).
+    def _track_episode(self, hit: bool, hits: int, confirmed: bool,
+                       ratio: float, hz: float) -> tuple[Episode | None, bool]:
+        """Advance the current burst; return (episode, ended).
 
-        An episode ends when the last hit leaves the history (hits == 0). It's
-        a near-miss if it peaked at >= ambiguous_windows hits but never
-        confirmed. Judging at the *end* (not the moment it reaches 3 hits)
-        is what makes it "never confirmed", at the cost of reporting it up
-        to confirm_out_of windows (8 s) after the last beep.
+        A burst ends when its last hit leaves the history (hits == 0), so the
+        end is reported confirm_out_of windows (8 s) after the last sound.
+        Judging near-misses there is what makes "never confirmed" certain.
         """
-        if self._episode_len is None:
+        if self._episode is None:
             if not hit:
-                return False, 0
-            self._episode_len, self._episode_peak, self._episode_confirmed = 0, 0, False
-        self._episode_len += 1
-        self._episode_peak = max(self._episode_peak, hits)
-        self._episode_confirmed |= confirmed
+                return None, False
+            self._episode = Episode()
+        episode = self._episode
+        episode.add(hit, hits, confirmed, ratio, hz)
         if hits:
-            return False, 0
-        length, self._episode_len = self._episode_len, None
-        ambiguous = (self.ambiguous_windows > 0
-                     and self._episode_peak >= self.ambiguous_windows
-                     and not self._episode_confirmed)
-        return ambiguous, (length if ambiguous else 0)
+            return episode, False
+        self._episode = None
+        return episode, True
 
     def _spectrum(self, samples: np.ndarray):
         """Return (freqs, power spectrum) for one Hann-windowed audio window."""
