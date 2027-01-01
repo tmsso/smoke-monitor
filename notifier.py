@@ -3,6 +3,7 @@ import itertools
 import logging
 import os
 import queue
+import re
 import socket
 import threading
 import time
@@ -20,14 +21,82 @@ SMOKE_BACKOFF = (5, 10, 20, 40, 60)
 OTHER_RETRY_SECONDS = 5
 
 
+# Every notification has a kind; [notification.style.<kind>] can change its
+# priority, tags and topic.
+KINDS = {
+    "smoke": "the urgent smoke alert",
+    "clip": "audio clip following a smoke alert",
+    "possible": "alarm-like sound without the three-beep pattern",
+    "stopped": "alarm sound no longer heard",
+    "near_miss": "burst that did not reach an alarm",
+    "self_test": "self-test reminder and passed result",
+    "self_test_failed": "self-test: alarm not heard",
+    "power": "AC power lost",
+    "power_restored": "AC power back",
+    "battery": "low battery (all levels)",
+    "heartbeat": "daily OK message",
+    "degraded": "heartbeat reporting a problem",
+    "device": "microphone lost, back or switched",
+}
+STYLE_KEYS = {"priority", "tags", "topic", "topic_env", "token_env"}
+PRIORITIES = {"min", "low", "default", "high", "max", "urgent"}
+
+
+def parse_styles(notification: dict) -> dict[str, dict]:
+    """Validate [notification.style] → {kind: {priority?, tags?, topic?, token?}}.
+
+    Raises ValueError on typos: a misspelt kind or priority would otherwise
+    surface only when that alert is needed. An env var that isn't set falls
+    back to the main topic/token with a warning instead, because a missing
+    .env line must not stop the monitor or lose its alerts.
+    """
+    styles = {}
+    for kind, raw in (notification.get("style") or {}).items():
+        where = f"[notification.style.{kind}]"
+        if kind not in KINDS:
+            raise ValueError(f"{where}: unknown kind, use one of {', '.join(KINDS)}")
+        if not isinstance(raw, dict) or set(raw) - STYLE_KEYS:
+            raise ValueError(f"{where}: only these keys are allowed: {', '.join(sorted(STYLE_KEYS))}")
+        style = {}
+        if "priority" in raw:
+            if raw["priority"] not in PRIORITIES:
+                raise ValueError(f"{where}: priority must be one of {', '.join(sorted(PRIORITIES))}")
+            style["priority"] = raw["priority"]
+            if kind == "smoke" and raw["priority"] not in ("high", "max", "urgent"):
+                logger.warning("%s: priority %r may not wake you up for a real fire",
+                               where, raw["priority"])
+        if "tags" in raw:
+            tags = raw["tags"]
+            style["tags"] = ",".join(tags) if isinstance(tags, list) else str(tags)
+        topic = raw.get("topic", "")
+        for key, field in (("topic_env", "topic"), ("token_env", "token")):
+            if key in raw:
+                value = os.environ.get(raw[key], "")
+                if value:
+                    style[field] = value
+                else:
+                    logger.warning("%s: %s is not set, using the main %s", where, raw[key], field)
+        if topic and "topic" not in style:
+            style["topic"] = topic
+        # Never echo the value: the topic is a secret.
+        if "topic" in style and not re.fullmatch(r"[-_A-Za-z0-9]{1,64}", style["topic"]):
+            raise ValueError(f"{where}: topic may only contain letters, digits, - and _ (max 64)")
+        styles[kind] = style
+    return styles
+
+
 class Notifier:
     def __init__(self, config, transport: httpx.BaseTransport | None = None):
         ntfy = config["notification"]
         topic = os.environ.get("NTFY_TOPIC") or ntfy.get("ntfy_topic", "")
         if not topic:
             raise ValueError("NTFY_TOPIC env var is not set")
-        self.url = ntfy["ntfy_url"].rstrip("/") + "/" + topic
-        self._topic = topic
+        self._server = ntfy["ntfy_url"].rstrip("/") + "/"
+        self.url = self._server + topic
+        self._styles = parse_styles(ntfy)
+        # Longest first, so a topic that contains another is fully redacted.
+        self._topics = sorted({topic} | {s["topic"] for s in self._styles.values() if "topic" in s},
+                              key=len, reverse=True)
         self.cooldown_minutes = ntfy["cooldown_minutes"]
         # Optional access token for a protected topic (ntfy account or a
         # self-hosted server with ACLs). Sent on every request.
@@ -53,14 +122,14 @@ class Notifier:
             logger.warning("Health check ping failed: %s", msg)
             return False
 
-    def _send_attachment(self, message, title, tags, priority, data: bytes, filename: str) -> bool:
+    def _send_attachment(self, url, auth, message, title, tags, priority, data: bytes, filename: str) -> bool:
         """PUT `data` as a file attachment. The text fields go in query
         parameters, not headers: with a file body ntfy takes the message from
         headers/params, and httpx only allows ASCII in headers while some of
         our messages contain "…" or "—". Query params are UTF-8 safe."""
         try:
             resp = self._client.put(
-                self.url, content=data,
+                url, content=data, headers=auth,
                 params={"message": message, "title": title, "tags": tags,
                         "priority": priority, "filename": filename},
             )
@@ -74,12 +143,17 @@ class Notifier:
     def _redact(self, text: str) -> str:
         """The topic is the secret on ntfy.sh — keep it out of log lines
         (httpx error messages embed the full request URL)."""
-        return text.replace(self._topic, "<topic>")
+        for topic in self._topics:
+            text = text.replace(topic, "<topic>")
+        return text
 
     def send(self, message: str = "", title: str = "SMOKE ALARM", tags: str = "rotating_light,fire",
              priority: str = "urgent", attachment: bytes | None = None,
-             filename: str = "clip.wav") -> bool:
+             filename: str = "clip.wav", kind: str = "smoke") -> bool:
         """Send one notification. Returns True on a 2xx, False on any failure.
+
+        `priority` and `tags` are the built-in defaults for this message;
+        [notification.style.<kind>] overrides them and may pick another topic.
 
         With `attachment`, the bytes are uploaded as a file (ntfy `PUT`); if
         that fails (e.g. 413 too large, 5xx) the plain text is sent instead,
@@ -87,18 +161,24 @@ class Notifier:
         """
         if not message:
             message = SMOKE_MESSAGE
+        style = self._styles.get(kind, {})
+        priority = style.get("priority", priority)
+        tags = style.get("tags", tags)
+        url = self._server + style["topic"] if "topic" in style else self.url
+        auth = {"Authorization": f"Bearer {style['token']}"} if "token" in style else {}
         if attachment is not None:
-            if self._send_attachment(message, title, tags, priority, attachment, filename):
+            if self._send_attachment(url, auth, message, title, tags, priority, attachment, filename):
                 return True
             logger.warning("Attachment upload failed — sending the text without it")
         try:
             resp = self._client.post(
-                self.url,
+                url,
                 content=message,
                 headers={
                     "Title": title,
                     "Priority": priority,
                     "Tags": tags,
+                    **auth,
                 },
             )
             resp.raise_for_status()

@@ -83,21 +83,21 @@ class SelfTest:
         if episode is not None:
             return {"title": "Self-test passed",
                     "message": f"Heard the alarm: {episode.describe()}.",
-                    "tags": "white_check_mark", "priority": "default"}
+                    "tags": "white_check_mark", "priority": "default", "kind": "self_test"}
         return {"title": "Self-test: alarm NOT heard",
                 "message": f"No alarm was detected in {WINDOW_MINUTES} minutes "
                            f"(strongest: {ratio:.0%} at {hz:.0f} Hz). If you pressed the "
                            "button, the monitor would miss a real alarm: check the mic and "
                            "the alarm. If you didn't, press it now: you should get the "
                            "smoke alert.",
-                "tags": "x,warning", "priority": "high"}
+                "tags": "x,warning", "priority": "high", "kind": "self_test_failed"}
 
 
 REMINDER = {
     "title": "Time to test the smoke alarm",
     "message": f"Hold the alarm's test button for about 10 seconds within {WINDOW_MINUTES} "
                "minutes. You should get the usual urgent smoke alert, then a self-test result.",
-    "tags": "alarm_clock", "priority": "default",
+    "tags": "alarm_clock", "priority": "default", "kind": "self_test",
 }
 # After the first detection, listen on for the rest of the beeps, so the
 # result describes the whole test and comes after the smoke alert.

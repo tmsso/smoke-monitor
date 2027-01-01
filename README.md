@@ -229,6 +229,40 @@ sudo journalctl -u smoke-monitor -f
 
 The topic never appears in the service log: request URLs are not logged.
 
+### Priority and topic per kind
+
+Each push has a kind, and each kind can have its own priority, tags and topic.
+With routine messages on a second topic, the phone can use a different sound for
+them, or mute them overnight, without touching the smoke alert:
+
+```toml
+# config.local.toml
+[notification.style.heartbeat]
+priority = "min"
+topic_env = "NTFY_TOPIC_ROUTINE"
+[notification.style.device]
+topic_env = "NTFY_TOPIC_ROUTINE"
+```
+
+Put the topic itself in `.env` (`NTFY_TOPIC_ROUTINE=…`, high-entropy like the main
+one) and subscribe to it on the phone. Check a kind with
+`python monitor.py --notify heartbeat`.
+
+| Kind | What it is |
+|---|---|
+| `smoke`, `clip` | the urgent alert; its audio clip |
+| `possible` | alarm-like sound without the three-beep pattern |
+| `stopped`, `near_miss` | alarm sound gone; burst that didn't reach an alarm |
+| `self_test`, `self_test_failed` | reminder and "passed"; "alarm NOT heard" |
+| `power`, `power_restored`, `battery` | AC lost; AC back; low battery (all levels) |
+| `heartbeat`, `degraded` | daily OK; heartbeat reporting a problem |
+| `device` | microphone lost, back or switched |
+
+Keys: `priority`, `tags`, `topic_env` (or `topic`, in `config.local.toml` only),
+and `token_env` for a topic with its own access token. A misspelt kind, key or
+priority stops the monitor at startup; an unset env var falls back to the main
+topic with a warning, so no alert is lost.
+
 ## Tuning
 
 If the alarm is missed or false positives occur, adjust in `config.toml`:

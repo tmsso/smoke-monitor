@@ -89,3 +89,12 @@ notify_on_ambiguous = false
 # download it until the server expires it (3 h on ntfy.sh). See README.
 attach_on_alert = false       # follow-up clip after the urgent smoke alert
 attach_on_ambiguous = false   # clip on near-miss pushes (needs notify_on_ambiguous)
+
+# Optional: change priority, tags or topic per kind of notification. Without
+# any of these tables every push behaves as built in. Kinds: smoke, clip,
+# possible, stopped, near_miss, self_test, self_test_failed, power,
+# power_restored, battery, heartbeat, degraded, device. Example, sending the
+# daily OK message to a quieter topic (see README "Priority and topic per kind"):
+#   [notification.style.heartbeat]
+#   priority = "min"                  # min, low, default, high, urgent
+#   topic_env = "NTFY_TOPIC_ROUTINE"  # env var holding the topic, set in .env
