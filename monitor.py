@@ -18,6 +18,7 @@ from audio_devices import (
 )
 from detector import SmokeDetector
 from notifier import SMOKE_MESSAGE, AlertSender, Notifier
+from selftest import SelfTest, next_self_test, parse_schedule, run_self_test
 from recorder import CLIP_MAX_SECONDS, Recorder, RollingBuffer, wav_bytes
 
 # No audio window for this long ⇒ the device stopped delivering (unplug that
@@ -26,6 +27,9 @@ STREAM_STALL_SECONDS = 5.0
 # How often the supervised loop re-checks the priority list for a better mic
 # and how often it retries opening a device after a loss.
 DEVICE_RETRY_SECONDS = 5.0
+
+# A self-test reminder later than this (laptop was suspended) is skipped.
+SELF_TEST_MAX_LATE = timedelta(hours=1)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -453,6 +457,8 @@ class NearMissReporter:
 def run(config_path: str = "config.toml", testing: bool = False, stop_event=None):
     config = load_config(config_path)
     detector = SmokeDetector(config, testing=testing)
+    self_test_schedule = parse_schedule(config["notification"])
+    self_test = SelfTest()
     notifier = Notifier(config)
     # Recent audio, shared by the recorder and clip attachments; filled (by
     # recorder.feed) only when one of them is enabled.
@@ -618,6 +624,7 @@ def run(config_path: str = "config.toml", testing: bool = False, stop_event=None
                 # After the smoke path on purpose: nothing here may stand
                 # between a confirmed window and the urgent alert.
                 alarm.window(metrics)
+                self_test.observe(metrics)
                 if metrics.ambiguous:
                     near_miss.report(metrics.episode_windows, metrics.episode)
                 # Stamped on success only: a detector failing on every window
@@ -721,6 +728,20 @@ def run(config_path: str = "config.toml", testing: bool = False, stop_event=None
             # the same slot again (double heartbeat).
             target = next_heartbeat(first, interval, max(datetime.now(), target))
 
+    def self_test_loop():
+        if self_test_schedule is None:
+            return
+        while True:
+            due = next_self_test(datetime.now(), *self_test_schedule)
+            logger.info("Next self-test reminder: %s", due.strftime("%Y-%m-%d %H:%M"))
+            if wait_until(due, datetime.now, stop_event.wait):
+                return
+            if datetime.now() - due > SELF_TEST_MAX_LATE:
+                # Woke from suspend long after the slot: don't ask at 3 a.m.
+                logger.warning("Self-test reminder skipped: its time passed while suspended")
+                continue
+            run_self_test(self_test, sender.send, stop_event.wait)
+
     worker = threading.Thread(target=process_loop, daemon=True)
     worker.start()
 
@@ -732,6 +753,9 @@ def run(config_path: str = "config.toml", testing: bool = False, stop_event=None
 
     healthcheck_worker = threading.Thread(target=healthcheck_loop, daemon=True)
     healthcheck_worker.start()
+
+    self_test_worker = threading.Thread(target=self_test_loop, daemon=True)
+    self_test_worker.start()
 
     def open_stream(dev):
         return sd.InputStream(
@@ -876,6 +900,7 @@ def run(config_path: str = "config.toml", testing: bool = False, stop_event=None
         power_worker.join()
         heartbeat_worker.join()
         healthcheck_worker.join()
+        self_test_worker.join()
         sender.join(timeout=5)
 
 

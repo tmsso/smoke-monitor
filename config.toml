@@ -70,6 +70,11 @@ low_battery_percent = 20
 heartbeat_interval_hours = 24
 # First heartbeat fires at or after this local time to avoid overnight notifications.
 heartbeat_time = "09:00"
+# Self-test: on the first Saturday of every Nth month (2 = Jan, Mar, May, …)
+# ask you to press the smoke alarm's test button, then report whether the
+# monitor heard it. Use 1, 2, 3, 4, 6 or 12; 0 = off.
+self_test_interval_months = 2
+self_test_time = "11:00"
 # Dead-man's switch: if the HEALTHCHECK_URL env var is set (see .env.example),
 # GET it this often while healthy. Unset = off, no network calls.
 healthcheck_interval_minutes = 5

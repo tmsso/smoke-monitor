@@ -266,6 +266,20 @@ The heartbeat reports what it actually saw since the previous one: the mic in us
 
 Audio input overflows (dropped audio blocks) are counted rather than logged one by one; a summary line appears in the log at most once an hour.
 
+## Self-test reminder
+
+On the first Saturday of every second month (January, March, …) at 11:00, a push
+asks you to hold the smoke alarm's test button within 10 minutes. You then get
+"Self-test passed" with the strength and pitch heard, or "alarm NOT heard". It's
+the only check of the whole chain, from the alarm itself to your phone.
+
+Detection is not paused or muted meanwhile: **you still get the real urgent
+alert**, and that's part of the test. Another alarm-like sound during those 10
+minutes also counts as heard, so check that the pitch looks right. If the
+monitor is off at the scheduled minute, that reminder is skipped.
+
+Change it with `self_test_interval_months` (0 = off) and `self_test_time`.
+
 ## Dead-man's switch (optional)
 
 A heartbeat can't tell you the laptop died — it just stops arriving. For that,
