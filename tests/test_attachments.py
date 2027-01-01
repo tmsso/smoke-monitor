@@ -141,7 +141,7 @@ def test_attach_on_alert_sends_clip_after_the_text_alert(monkeypatch):
     monkeypatch.setattr(monitor.Notifier, "send", lambda self, *a, **k: sends.append(k) or True)
     monkeypatch.setattr(monitor.SmokeDetector, "analyze_window",
                         lambda self, x: SimpleNamespace(confirmed=True, ratio=0.9,
-                                                        ambiguous=False, episode_windows=0))
+                                                        ambiguous=False, episode_windows=0, episode=None, ended=False))
     FakeStream.silent = False
     stop = threading.Event()
     t = threading.Thread(target=monitor.run, kwargs={"config_path": "x", "stop_event": stop},

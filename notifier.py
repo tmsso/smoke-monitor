@@ -11,6 +11,8 @@ logger = logging.getLogger(__name__)
 
 _HOSTNAME = socket.gethostname()
 
+SMOKE_MESSAGE = f"Smoke alarm detected on {_HOSTNAME}!"
+
 # Retry delays (s) for an undelivered smoke alert; the last one repeats until
 # the alert is `cooldown_minutes` old, then it's dropped with an error.
 SMOKE_BACKOFF = (5, 10, 20, 40, 60)
@@ -84,7 +86,7 @@ class Notifier:
         so a failed upload never loses the message itself.
         """
         if not message:
-            message = f"Smoke alarm detected on {_HOSTNAME}!"
+            message = SMOKE_MESSAGE
         if attachment is not None:
             if self._send_attachment(message, title, tags, priority, attachment, filename):
                 return True
@@ -138,9 +140,10 @@ class AlertSender:
         self._thread.start()
         return self
 
-    def smoke(self, now: float | None = None) -> str:
+    def smoke(self, now: float | None = None, message: str = "") -> str:
         """Queue the urgent smoke alert. Returns "queued", "pending" (one is
-        already being delivered) or "cooldown" (one was delivered recently)."""
+        already being delivered) or "cooldown" (one was delivered recently).
+        Empty `message` = Notifier's default text."""
         now = time.monotonic() if now is None else now
         with self._lock:
             if self._smoke_pending:
@@ -149,7 +152,7 @@ class AlertSender:
             if last is not None and now - last < self._cooldown:
                 return "cooldown"
             self._smoke_pending = True
-        self._queue.put((0, next(self._seq), {"_smoke": now}))
+        self._queue.put((0, next(self._seq), {"_smoke": now, "message": message}))
         return "queued"
 
     def cooldown_remaining(self, now: float | None = None) -> int:
@@ -178,7 +181,7 @@ class AlertSender:
             if item is None:
                 break
             if "_smoke" in item:
-                self._deliver_smoke(item["_smoke"])
+                self._deliver_smoke(item["_smoke"], item["message"])
             elif "_ping" in item:
                 self._notifier.ping(item["_ping"])
             elif not self._notifier.send(**item):
@@ -186,11 +189,12 @@ class AlertSender:
                     break
                 self._notifier.send(**item)
 
-    def _deliver_smoke(self, queued_at: float):
+    def _deliver_smoke(self, queued_at: float, message: str = ""):
+        kwargs = {"message": message} if message else {}
         attempt = 0
         try:
             while True:
-                if self._notifier.send():
+                if self._notifier.send(**kwargs):
                     with self._lock:
                         self._smoke_delivered_at = time.monotonic()
                     return

@@ -123,6 +123,19 @@ sustained alarm produces one file, not one per window — a new clip only starts
 once confirmation has dropped and re-triggered. When `enabled = false` nothing
 is written (audio is only buffered in memory if a clip attachment below is on).
 
+## What an alarm tells you
+
+The smoke alert says what was heard: pitch, number of half-second hits and peak
+strength (the share of sound energy in the alarm band). When the sound has been
+gone for about 8 s, a normal-priority **"Alarm sound stopped"** push says how
+long it lasted. That is *not* an all-clear: an alarm can also go quiet because
+it failed. Always check.
+
+The log adds the hit pattern (`X` = hit, `.` = miss, one per window), e.g.
+`pattern X..X...X.X..X`. A real three-beep alarm shows dense, regular groups;
+scattered `X`s suggest unrelated sounds. The heartbeat shows when the day's
+loudest alarm-band moment happened.
+
 ## Near-misses and audio clips
 
 A **near-miss** is a burst of alarm-band sound that got close to an alarm
