@@ -19,7 +19,7 @@ from recorder import Recorder  # noqa: E402
 from replay import replay_file  # noqa: E402
 from tone import _beep, build_t3  # noqa: E402
 
-CONFIG = load_config(str(ROOT / "config.toml"))
+CONFIG = load_config(str(ROOT / "config.toml"), local=False)
 SR = CONFIG["audio"]["sample_rate"]
 WIN = int(SR * CONFIG["audio"]["window_seconds"])
 

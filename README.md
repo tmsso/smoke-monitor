@@ -88,6 +88,21 @@ re-run to see a tuning change land:
 python monitor.py --replay recordings/20260904-143012-hit.wav
 ```
 
+## Local settings
+
+Don't edit `config.toml` for one machine: a locally modified tracked file can
+make `git pull` refuse to run. Put only the keys you want to change in
+`config.local.toml` next to it (git-ignored, same layout):
+
+```toml
+[recording]
+enabled = true
+```
+
+It applies to the service and every command-line mode. The startup log lists the
+overridden key names, and warns about keys `config.toml` doesn't have (usually
+a typo). Restart the service after a change.
+
 ## Event recording
 
 Set `[recording] enabled = true` in `config.toml` to save a WAV around every

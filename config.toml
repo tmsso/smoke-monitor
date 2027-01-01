@@ -1,3 +1,7 @@
+# Machine-specific changes belong in config.local.toml (git-ignored, same
+# layout, only the keys you want to change) so this file stays clean for
+# `git pull`. See README "Local settings".
+
 [audio]
 # Leave empty to use the system default microphone.
 # Run `python -c "import sounddevice; print(sounddevice.query_devices())"` to list devices.

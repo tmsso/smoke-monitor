@@ -8,7 +8,7 @@ sys.path.insert(0, str(ROOT))
 
 from monitor import PowerWatcher, _read_battery_percent, load_config  # noqa: E402
 
-CONFIG = load_config(str(ROOT / "config.toml"))
+CONFIG = load_config(str(ROOT / "config.toml"), local=False)
 
 
 def _watcher(**ntf):
