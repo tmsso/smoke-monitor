@@ -921,6 +921,15 @@ if __name__ == "__main__":
         help="Run the detector offline over a WAV file and print the per-window "
              "metrics and final verdict. No stream, no notifications.",
     )
+    parser.add_argument(
+        "--calibrate", nargs="?", type=float, const=30.0, default=None, metavar="SECONDS",
+        help="Listen for SECONDS (default 30) while you press the alarm's test "
+             "button, then suggest detection settings. No notifications.",
+    )
+    parser.add_argument(
+        "--calibrate-from", metavar="PATH",
+        help="Like --calibrate, but analyse a saved WAV instead of the mic.",
+    )
     args = parser.parse_args()
     load_dotenv()
     if args.debug:
@@ -929,6 +938,12 @@ if __name__ == "__main__":
         from replay import replay_file
 
         raise SystemExit(replay_file(args.replay, load_config(args.config)))
+    elif args.calibrate is not None or args.calibrate_from:
+        from calibrate import calibrate_from_file, calibrate_live
+
+        cfg = load_config(args.config)
+        raise SystemExit(calibrate_from_file(args.calibrate_from, cfg) if args.calibrate_from
+                         else calibrate_live(args.calibrate, cfg))
     elif args.dashboard:
         from dashboard import run_dashboard
 
