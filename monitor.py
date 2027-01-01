@@ -37,9 +37,50 @@ logger = logging.getLogger(__name__)
 logging.getLogger("httpx").setLevel(logging.WARNING)
 
 
-def load_config(path: str = "config.toml") -> dict:
+def merge_config(base: dict, override: dict, prefix: str = "") -> tuple[dict, list[str], list[str]]:
+    """Merge `override` into a copy of `base`, table by table.
+
+    Returns (merged, overridden key names, names not present in base). Lists
+    and plain values replace; only tables merge.
+    """
+    merged, changed, unknown = dict(base), [], []
+    for key, value in override.items():
+        name = prefix + key
+        if isinstance(value, dict) and isinstance(base.get(key, {}), dict):
+            if key not in base:
+                unknown.append(name)
+            merged[key], sub_changed, sub_unknown = merge_config(base.get(key, {}), value, name + ".")
+            changed += sub_changed
+            # An unknown table is reported once, not once per key in it.
+            unknown += sub_unknown if key in base else []
+        else:
+            if key not in base:
+                unknown.append(name)
+            changed.append(name)
+            merged[key] = value
+    return merged, changed, unknown
+
+
+def load_config(path: str = "config.toml", local: bool = True) -> dict:
+    """Load the config, plus machine-specific overrides from a git-ignored
+    sibling (`config.toml` → `config.local.toml`) if it exists.
+
+    The tracked file can then stay unmodified, so `git pull` never refuses
+    because of a local setting. `local=False` reads only the tracked file.
+    """
     with open(path, "rb") as f:
-        return tomllib.load(f)
+        config = tomllib.load(f)
+    local_path = Path(path).with_suffix(".local.toml")
+    if not local or not local_path.exists():
+        return config
+    with open(local_path, "rb") as f:
+        config, changed, unknown = merge_config(config, tomllib.load(f))
+    # Key names only: a value could be a private topic.
+    logger.info("Settings overridden by %s: %s", local_path.name, ", ".join(changed) or "none")
+    if unknown:
+        logger.warning("%s: not in %s, check for typos: %s",
+                       local_path.name, Path(path).name, ", ".join(unknown))
+    return config
 
 
 def load_dotenv(path: str = ".env") -> None:

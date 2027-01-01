@@ -16,7 +16,7 @@ from monitor import NearMissReporter, clip_attachment, load_config  # noqa: E402
 from notifier import Notifier  # noqa: E402
 from recorder import RollingBuffer, wav_bytes  # noqa: E402
 
-CONFIG = load_config(str(ROOT / "config.toml"))
+CONFIG = load_config(str(ROOT / "config.toml"), local=False)
 SR = CONFIG["audio"]["sample_rate"]
 WIN = int(SR * CONFIG["audio"]["window_seconds"])
 

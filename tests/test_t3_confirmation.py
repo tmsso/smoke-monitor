@@ -17,7 +17,7 @@ from detector import SmokeDetector  # noqa: E402
 from monitor import load_config  # noqa: E402
 from tone import build_t3, _beep  # noqa: E402
 
-CONFIG = load_config(str(ROOT / "config.toml"))
+CONFIG = load_config(str(ROOT / "config.toml"), local=False)
 SR = CONFIG["audio"]["sample_rate"]
 WIN = int(SR * CONFIG["audio"]["window_seconds"])
 LEAD_S = 8.0  # quiet lead-in: fills the history so start-up isn't what's tested
