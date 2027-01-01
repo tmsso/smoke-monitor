@@ -112,3 +112,11 @@ def test_every_send_in_the_code_names_a_known_kind():
                 found |= {c.value for c in ast.walk(keys["kind"])
                           if isinstance(c, ast.Constant) and c.value in KINDS}
     assert found == set(KINDS) - {"smoke"}
+
+
+def test_styles_in_the_local_file_work_and_are_not_called_typos(tmp_path, caplog):
+    (tmp_path / "config.toml").write_text((ROOT / "config.toml").read_text())
+    (tmp_path / "config.local.toml").write_text('[notification.style.heartbeat]\npriority = "min"\n')
+    cfg = load_config(str(tmp_path / "config.toml"))
+    assert parse_styles(cfg["notification"]) == {"heartbeat": {"priority": "min"}}
+    assert "typos" not in caplog.text

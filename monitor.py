@@ -41,6 +41,11 @@ logger = logging.getLogger(__name__)
 logging.getLogger("httpx").setLevel(logging.WARNING)
 
 
+# Valid settings that config.toml only mentions in comments, so a local file
+# using them isn't reported as a typo.
+OPTIONAL_SETTINGS = {"notification.style", "notification.ntfy_topic"}
+
+
 def merge_config(base: dict, override: dict, prefix: str = "") -> tuple[dict, list[str], list[str]]:
     """Merge `override` into a copy of `base`, table by table.
 
@@ -81,6 +86,7 @@ def load_config(path: str = "config.toml", local: bool = True) -> dict:
         config, changed, unknown = merge_config(config, tomllib.load(f))
     # Key names only: a value could be a private topic.
     logger.info("Settings overridden by %s: %s", local_path.name, ", ".join(changed) or "none")
+    unknown = [name for name in unknown if name not in OPTIONAL_SETTINGS]
     if unknown:
         logger.warning("%s: not in %s, check for typos: %s",
                        local_path.name, Path(path).name, ", ".join(unknown))
