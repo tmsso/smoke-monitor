@@ -17,7 +17,7 @@ from audio_devices import (
     select_input_device,
 )
 from detector import SmokeDetector
-from notifier import SMOKE_MESSAGE, AlertSender, Notifier
+from notifier import KINDS, SMOKE_MESSAGE, AlertSender, Notifier
 from selftest import SelfTest, next_self_test, parse_schedule, run_self_test
 from recorder import CLIP_MAX_SECONDS, Recorder, RollingBuffer, wav_bytes
 
@@ -160,7 +160,7 @@ class PowerWatcher:
     """
 
     LOSS = {"message": "Laptop lost AC power!", "title": "POWER ALERT",
-            "tags": "electric_plug,warning"}
+            "tags": "electric_plug,warning", "kind": "power"}
 
     def __init__(self, config: dict):
         ntf = config["notification"]
@@ -198,7 +198,8 @@ class PowerWatcher:
             self._loss_unpaired = False
             logger.info("AC power restored — sending notification")
             out.append({"message": "AC power restored.", "title": "Power restored",
-                        "tags": "electric_plug,white_check_mark", "priority": "low"})
+                        "tags": "electric_plug,white_check_mark", "priority": "low",
+                        "kind": "power_restored"})
         if ac:
             self._battery_sent.clear()
         elif capacity is not None:
@@ -218,7 +219,7 @@ class PowerWatcher:
         first = t == self._thresholds[0]
         logger.warning("Battery at %d%% (threshold %d%%) — sending notification", capacity, t)
         return [{"message": f"Battery at {capacity}% and discharging — plug the laptop in.",
-                 "title": "LOW BATTERY", "tags": "battery,warning",
+                 "kind": "battery", "title": "LOW BATTERY", "tags": "battery,warning",
                  "priority": "high" if first else "urgent"}]
 
 
@@ -393,7 +394,7 @@ class AlarmReporter:
                 message=f"The alarm sound is no longer heard; it lasted {seconds:.0f} s "
                         f"({e.hits} hits, peak {e.peak_ratio:.0%} at {e.peak_hz:.0f} Hz). "
                         "This does not mean it's safe: please check.",
-                title="Alarm sound stopped", tags="mute", priority="default",
+                kind="stopped", title="Alarm sound stopped", tags="mute", priority="default",
             )
 
 
@@ -411,7 +412,7 @@ class AlarmReporter:
         self._sender.send(
             message=f"Alarm-like sound without the usual three-beep pattern: {e.hits} hits, "
                     f"peak {e.peak_ratio:.0%} at {e.peak_hz:.0f} Hz. Please check.",
-            title="Possible smoke alarm", tags="warning,ear", priority="high",
+            kind="possible", title="Possible smoke alarm", tags="warning,ear", priority="high",
         )
 
 
@@ -449,7 +450,7 @@ class NearMissReporter:
                                         self._sample_rate, "nearmiss")
             self._sender.send(
                 message=f"Possible alarm sound ({seconds:.0f}s burst) that did not confirm.",
-                title="Smoke monitor: near-miss", tags="ear", priority="default", **extra,
+                kind="near_miss", title="Smoke monitor: near-miss", tags="ear", priority="default", **extra,
             )
         return True
 
@@ -616,7 +617,7 @@ def run(config_path: str = "config.toml", testing: bool = False, stop_event=None
                                                    sample_rate, "alarm")
                             if clip:
                                 sender.send(message="Audio from just before the alarm confirmed.",
-                                            title="SMOKE ALARM — audio clip",
+                                            kind="clip", title="SMOKE ALARM — audio clip",
                                             tags="rotating_light,loud_sound", priority="high", **clip)
                     elif outcome == "cooldown":
                         logger.info("Alarm detected but in cooldown (%ds remaining)",
@@ -722,7 +723,8 @@ def run(config_path: str = "config.toml", testing: bool = False, stop_event=None
             health.peak_at = None
             health.overflows = 0
             title, message, priority, tags = heartbeat_status(stats)
-            sender.send(message=message, title=title, tags=tags, priority=priority)
+            sender.send(kind="heartbeat" if title.endswith("OK") else "degraded",
+                        message=message, title=title, tags=tags, priority=priority)
             logger.info("Heartbeat sent: %s", title)
             # max(): a clock stepped back right after a send must not hand us
             # the same slot again (double heartbeat).
@@ -802,7 +804,7 @@ def run(config_path: str = "config.toml", testing: bool = False, stop_event=None
                 if not announced_loss:
                     sender.send(
                         message=f"Smoke monitor lost its microphone ({e}). Retrying…",
-                        title="Mic offline", tags="microphone,warning", priority="low",
+                        kind="device", title="Mic offline", tags="microphone,warning", priority="low",
                     )
                     announced_loss = True
                 if stop_event.wait(DEVICE_RETRY_SECONDS):
@@ -832,7 +834,7 @@ def run(config_path: str = "config.toml", testing: bool = False, stop_event=None
                             logger.warning("Input device recovered: %s", desc)
                             sender.send(
                                 message=f"Smoke monitor microphone is back ({desc}).",
-                                title="Mic online", tags="microphone,white_check_mark",
+                                kind="device", title="Mic online", tags="microphone,white_check_mark",
                                 priority="low",
                             )
                             announced_loss = False
@@ -861,7 +863,7 @@ def run(config_path: str = "config.toml", testing: bool = False, stop_event=None
                         if not announced_loss:
                             sender.send(
                                 message=f"Smoke monitor lost its microphone ({verdict}). Reconnecting…",
-                                title="Mic offline", tags="microphone,warning", priority="low",
+                                kind="device", title="Mic offline", tags="microphone,warning", priority="low",
                             )
                             announced_loss = True
                         current_device, _ = pick_device()
@@ -877,7 +879,7 @@ def run(config_path: str = "config.toml", testing: bool = False, stop_event=None
                             )
                             sender.send(
                                 message=f"Smoke monitor switched microphone to {upgrade[1]}.",
-                                title="Mic switched", tags="microphone", priority="low",
+                                kind="device", title="Mic switched", tags="microphone", priority="low",
                             )
                             current_device = upgrade[0]
                             break
@@ -917,8 +919,9 @@ if __name__ == "__main__":
         help="Testing mode: notify on first detection event, skip confirmation window",
     )
     parser.add_argument(
-        "--notify", action="store_true",
-        help="Send a test notification immediately and exit",
+        "--notify", nargs="?", const="smoke", choices=list(KINDS), metavar="KIND",
+        help="Send a test notification immediately and exit. KIND (default smoke) "
+             "uses that kind's priority/topic: " + ", ".join(KINDS),
     )
     parser.add_argument(
         "--debug", action="store_true",
@@ -983,7 +986,10 @@ if __name__ == "__main__":
         logger.info("Tone finished")
     elif args.notify:
         config = load_config(args.config)
-        ok = Notifier(config).send("Test notification from smoke-monitor")
+        ok = Notifier(config).send("Test notification from smoke-monitor", kind=args.notify,
+                                   **({} if args.notify == "smoke" else {
+                                       "title": f"Test: {args.notify}", "tags": "test_tube",
+                                       "priority": "default"}))
         raise SystemExit(0 if ok else 1)
     else:
         run(config_path=args.config, testing=args.test)
