@@ -11,7 +11,10 @@ the config keys to add, and what "done" looks like. Current code layout:
 
 | File | What lives there |
 |---|---|
-| `monitor.py` | CLI, `run()`: supervised audio stream, `process_loop`, power + heartbeat threads; `NearMissReporter`, `PowerWatcher` (pure power-alert logic), `clip_attachment()` |
+| `monitor.py` | CLI, `run()`: supervised audio stream, `process_loop`, power + heartbeat threads; `load_config()` (+ `config.local.toml` overrides), `AlarmReporter`, `NearMissReporter`, `PowerWatcher` (pure power-alert logic), `clip_attachment()` |
+| `cadence.py` | `CadenceTracker`: three-beep (T3) pattern on 0.1 s slices, used by `detector.py` |
+| `selftest.py` | self-test reminder: calendar schedule, `SelfTest` (heard / not heard) |
+| `calibrate.py` | `--calibrate`, `--calibrate-from`: suggested `[detection]` settings |
 | `detector.py` | `SmokeDetector`; `analyze_window()` → `WindowMetrics` (stateful — call it **or** `process_window`, never both per window) |
 | `audio_devices.py` | pure device-selection fns (`select_input_device`, `better_device`, `diagnose_stream`, `describe_device`) |
 | `notifier.py` | `Notifier.send()` → bool (ntfy push, optional `NTFY_TOKEN`; `attachment=` → `PUT` upload with text fallback), `Notifier.ping()`; `AlertSender` — daemon-thread delivery, smoke retries + cooldown (H-2) |
@@ -61,10 +64,13 @@ that is a runnable command or test**. Conventions:
   `sudo systemctl restart smoke-monitor` → read `journalctl -u
   smoke-monitor -n 40`. Expect new behavior after deploy: low-priority
   "Mic offline/online/switched" pushes from hotplug handling.
-- **O-3 Record the real alarm once.** Set `[recording] enabled = true`,
-  press the alarm's test button, keep the WAV locally (never commit it).
-  It is the ground truth for D-1 and Batch 3 — every detection-tuning
+- **O-3 Record the real alarm once.** Recording is on since 2027-01-01.
+  Press the alarm's test button for ~10 s, keep the WAV locally (never
+  commit it), then run `--calibrate-from` and `--replay` on it. It is the
+  ground truth for D-1, D-11 and `require_t3` — every detection-tuning
   claim so far rests on synthetic signals.
+- **O-6 Run the false-alarm batch sheet** after deploying #39–#45
+  (`manual-tests/2027-01-01-false-alarm-batch.md`).
 - **O-5 Run the Batch 2/4 sheet** after merging + deploying #35–#37
   (`manual-tests/2026-12-06-batch2-4-clips-power.md`).
 - **O-4 Run the Batch 1 manual sheet**
@@ -96,6 +102,13 @@ that is a runnable command or test**. Conventions:
   also means agent sessions could restart the service themselves — a new
   autonomous capability. **Keep the system unit for now**; revisit if
   manual redeploys keep lagging (see O-2).
+- **D-14 Turn on `require_t3`?** (open) **Only if** O-3's recording replays
+  as `three-beep pattern: yes`. Many alarms, European models especially,
+  don't use T3; for those keep it off.
+- ~~**D-15 Sounds that fail the three-beep check**~~ — *answered
+  2027-01-01:* send a high-priority "possible alarm" push, never silence.
+- ~~**D-16 Self-test interval**~~ — *answered 2027-01-01:* every 2 months,
+  on by default.
 - **D-12 CI runner pin** (open, PR #35). `ubuntu-latest` became 26.04 in
   Nov 2026; its PortAudio 19.7 fails `import sounddevice` without a
   PulseAudio server, so every test importing `monitor.py` errored. **Pinned
@@ -445,7 +458,16 @@ definition can build on it.)*
 
 ## Batch 3 — Detection quality & calibration
 
-- **Alarm profiles** — new `[[profiles]]` array-of-tables in
+Status (2027-01-01): **built except alarm profiles**, in the false-alarm
+batch #39–#45, prompted by the first production false alarm (2026-12-30:
+~1 s of confirmation, no audible alarm, source unknown because nothing was
+recorded or logged). Also in that batch: `config.local.toml` (#39), alarm
+evidence and "sound stopped" push (#40), self-test reminder (#43), Batch 5
+(#44). Merged only when the owner runs the chain. All detection claims are
+synthetic until O-3.
+
+- **Alarm profiles** *(not built: little value with one alarm now that
+  calibration exists)* — new `[[profiles]]` array-of-tables in
   `config.toml`, each with `name`, `freq_low_hz`, `freq_high_hz`,
   `energy_ratio_threshold`; plus `[detection] profile = ""` to select one
   by name (explicit `[detection]` keys win over the selected profile —
@@ -454,7 +476,8 @@ definition can build on it.)*
   a wider fallback). Unknown profile name → clear startup error.
   *Done when:* selecting a profile by name changes detection bounds
   without editing raw thresholds, verified via `--replay`.
-- **Calibration mode** (`--calibrate [seconds]`, default 30) — record for
+- ~~**Calibration mode**~~ (`--calibrate [seconds]`, default 30) — *built
+  (#42), plus `--calibrate-from` for saved recordings.* Record for
   N seconds while the user presses the alarm's *test button* once, then
   print: the top 5 dominant frequency bands (200 Hz-wide bins) by peak
   energy ratio, and a suggested `freq_low_hz`, `freq_high_hz`, and
@@ -463,7 +486,9 @@ definition can build on it.)*
   enabled) so it can be replayed later. No notifications.
   *Done when:* running it against `--play-tone` suggests a band
   containing 3200 Hz.
-- **Temporal pattern matching** — smoke alarms beep in a T3 pattern
+- ~~**Temporal pattern matching**~~ — *built (#41), off by default. Uses
+  0.1 s slices instead of counting window transitions: at 0.5 s a beep group
+  that straddles window edges looks like a steady tone.* Smoke alarms beep in a T3 pattern
   (3 beeps ~0.5 s each, ~1.5 s pause). Add an optional second stage in
   `SmokeDetector`: track the on/off sequence of band-hits over the last
   ~8 s and require a beep–gap alternation consistent with T3 before
@@ -510,17 +535,21 @@ as fallback and absence gracefully (log once, disable feature).
 
 ## Batch 5 — Notification plumbing
 
+Status (2027-01-01): **built (#44).** Deviations: the style overrides the
+call-site values (they are always explicit, so the reverse would have no
+effect), and kinds are finer-grained than listed below.
+
 Builds on H-2's `AlertSender` (every send already goes through it) and
 H-7's token; a per-kind `token_env` key belongs next to `topic_env`.
 
-- **Configurable priority and tags** — new `[notification.style]` tables:
+- ~~**Configurable priority and tags**~~ — new `[notification.style]` tables:
   `smoke`, `power`, `heartbeat`, `device` (Batch 1 uses this), `analysis`
   (Batch 6 uses this), each with optional `priority` and `tags` keys that
   override the current hardcoded defaults. `Notifier` gains a
   `send(kind="smoke", ...)` parameter that looks up the style; explicit
   `priority`/`tags` arguments still win. Defaults must exactly match
   today's behavior when the section is absent.
-- **Multiple topics** — allow per-kind topic override in the same
+- ~~**Multiple topics**~~ — allow per-kind topic override in the same
   `[notification.style]` tables (`topic` key, or `topic_env` naming an
   env var, preferred so topics stay out of the repo). Unset kinds fall
   back to the main topic. Document the phone-side benefit in README:
@@ -610,7 +639,7 @@ be starved. Implement in the order below; each step is shippable alone.
 
 Not committed to; promote into a batch with a done-check before building.
 
-- **End-to-end self-test reminder** — a monthly low-priority push asking
+- ~~**End-to-end self-test reminder**~~ — *built (#43), every 2 months.* A monthly low-priority push asking
   the owner to press the alarm's test button within 10 minutes; the
   monitor reports "heard it ✓ (ratio, Hz)" or "did NOT hear it ✗". The only
   check that covers the real alarm → mic → detector → phone chain;
