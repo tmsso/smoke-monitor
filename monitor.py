@@ -344,10 +344,13 @@ class AlarmReporter:
     follow-up once the sound has stopped. Called on the audio thread; only
     ever enqueues."""
 
-    def __init__(self, config: dict, sender):
+    def __init__(self, config: dict, sender, clock=time.monotonic):
         self._window_seconds = config["audio"]["window_seconds"]
         self._sender = sender
         self._alerted = False  # the burst in progress has queued a smoke alert
+        self._possible_cooldown = config["notification"]["cooldown_minutes"] * 60
+        self._last_possible: float | None = None
+        self._clock = clock
 
     def alert_message(self, metrics) -> str:
         """Text for the smoke alert, or "" for the default one. Never raises:
@@ -368,11 +371,13 @@ class AlarmReporter:
 
     def window(self, metrics) -> None:
         """Call for every window, after the alert path."""
+        if metrics.possible:
+            self._possible(metrics.episode)
         if not metrics.ended:
             return
         alerted, self._alerted = self._alerted, False
         e = metrics.episode
-        if not e.confirmed:
+        if not (e.confirmed or e.peak_hits >= metrics.confirm_needed):
             return
         seconds = e.sound_windows * self._window_seconds
         logger.warning("Alarm sound ended after %.1fs: %s, pattern %s",
@@ -386,6 +391,24 @@ class AlarmReporter:
                         "This does not mean it's safe: please check.",
                 title="Alarm sound stopped", tags="mute", priority="default",
             )
+
+
+    def _possible(self, e) -> None:
+        """Enough hits for an alarm but no three-beep pattern (require_t3).
+        Still sent, as "high" rather than "urgent": not every smoke alarm
+        uses that pattern, so silence here could hide a real one."""
+        logger.warning("Possible alarm without three-beep pattern: %s, pattern %s",
+                       e.describe(), e.pattern)
+        now = self._clock()
+        if not cooldown_elapsed(self._last_possible, now, self._possible_cooldown):
+            logger.info("Possible alarm in cooldown — not sent")
+            return
+        self._last_possible = now
+        self._sender.send(
+            message=f"Alarm-like sound without the usual three-beep pattern: {e.hits} hits, "
+                    f"peak {e.peak_ratio:.0%} at {e.peak_hz:.0f} Hz. Please check.",
+            title="Possible smoke alarm", tags="warning,ear", priority="high",
+        )
 
 
 class NearMissReporter:
@@ -570,7 +593,9 @@ def run(config_path: str = "config.toml", testing: bool = False, stop_event=None
                 if metrics.ratio > health.peak_ratio:
                     health.peak_ratio = metrics.ratio
                     health.peak_at = datetime.now()
-                recorder.feed(frame, confirmed)
+                # Record on enough hits, even if the three-beep check then says
+                # no: those clips are the ones worth listening to.
+                recorder.feed(frame, metrics.candidate)
                 if confirmed:
                     # Enqueue only — delivery, retries and the cooldown live on the
                     # sender thread so this loop never waits on the network.

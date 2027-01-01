@@ -136,6 +136,23 @@ The log adds the hit pattern (`X` = hit, `.` = miss, one per window), e.g.
 scattered `X`s suggest unrelated sounds. The heartbeat shows when the day's
 loudest alarm-band moment happened.
 
+### Three-beep check
+
+Most standard smoke alarms beep in groups of three ("T3"). With
+`[detection] require_t3 = true`, the urgent alert also needs that pattern, which
+filters out whistles, steady beeps and scattered squeaks. It adds up to a few
+seconds, because a whole group has to be heard first.
+
+**Not every alarm uses this pattern**, older and European models especially. So:
+
+1. Record your own alarm (turn on recording, press its test button).
+2. Run `python monitor.py --replay recordings/<file>-hit.wav`.
+3. Turn the check on only if it prints `three-beep pattern: yes`.
+
+A sound that has enough hits but no pattern still sends a high-priority
+"Possible smoke alarm" push within about 8 s. With the check off, every
+alarm is urgent as before, and the log still shows the pattern verdict.
+
 ## Near-misses and audio clips
 
 A **near-miss** is a burst of alarm-band sound that got close to an alarm

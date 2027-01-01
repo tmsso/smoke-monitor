@@ -36,6 +36,12 @@ energy_ratio_threshold = 0.35
 # lined up with the windows (only 3/8 hit).
 confirm_windows = 5
 confirm_out_of = 16
+# Three-beep check: also require the standard smoke-alarm pattern (3 beeps,
+# then a pause). Filters out steady tones and scattered squeaks. Sounds that
+# fail it still send a high-priority "possible alarm" push. Keep off until
+# --replay of a recording of YOUR alarm says "three-beep pattern: yes"; not
+# every alarm uses this pattern. The log shows the verdict even when off.
+require_t3 = false
 # Near-miss: a burst that reached this many hits in the history but never
 # confirmed is logged (and recorded, if [recording] is on) once the history is
 # clear again — up to 8 s after the last beep. Must be < confirm_windows;

@@ -4,6 +4,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from cadence import CadenceTracker
+
 logger = logging.getLogger(__name__)
 
 
@@ -24,9 +26,10 @@ class Episode:
     peak_ratio: float = 0.0
     peak_hz: float = 0.0     # strongest in-band frequency at the peak ratio
     confirmed: bool = False
+    t3: bool = False         # a three-beep group was recognised during it
     pattern: str = ""        # one char per window: X = hit, . = miss
 
-    def add(self, hit: bool, hits: int, confirmed: bool, ratio: float, hz: float) -> None:
+    def add(self, hit: bool, hits: int, ratio: float, hz: float) -> None:
         self.windows += 1
         if len(self.pattern) < PATTERN_MAX:
             self.pattern += "X" if hit else "."
@@ -36,11 +39,11 @@ class Episode:
             if ratio > self.peak_ratio:
                 self.peak_ratio, self.peak_hz = ratio, hz
         self.peak_hits = max(self.peak_hits, hits)
-        self.confirmed |= confirmed
 
     def describe(self) -> str:
         return (f"{self.hits} hits in {self.sound_windows} windows, "
-                f"peak strength {self.peak_ratio:.0%} at {self.peak_hz:.0f} Hz")
+                f"peak strength {self.peak_ratio:.0%} at {self.peak_hz:.0f} Hz, "
+                f"three-beep pattern: {'yes' if self.t3 else 'no'}")
 
 
 @dataclass
@@ -66,6 +69,12 @@ class WindowMetrics:
     band_hz: float = 0.0      # strongest frequency inside the alarm band
     episode: Episode | None = None  # the burst this window belongs to, if any
     ended: bool = False       # this window closed `episode`
+    # Enough hits for an alarm, before the three-beep check. Equals
+    # `confirmed` unless require_t3 is on.
+    candidate: bool = False
+    # require_t3 only: True on the one window where a candidate burst is given
+    # up on as "no three-beep pattern" → a "possible alarm" notice.
+    possible: bool = False
 
 
 class SmokeDetector:
@@ -89,6 +98,16 @@ class SmokeDetector:
                 f"[detection] ambiguous_windows ({self.ambiguous_windows}) must be "
                 f"between 1 and confirm_windows - 1 ({self.confirm_windows - 1}), or 0 to disable"
             )
+
+        # Second stage: also require the three-beep pattern. The pattern is
+        # tracked even when off, so the log shows what it would have said.
+        self.require_t3 = bool(det.get("require_t3", False))
+        self._cadence = CadenceTracker(self.sample_rate, aud["window_seconds"],
+                                       self.freq_low, self.freq_high, self.energy_threshold)
+        # Windows since this burst first had enough hits; None = not yet, or not
+        # in a burst.
+        self._undecided: int | None = None
+        self._possible_sent = False
 
         self._history = deque(maxlen=self.confirm_out_of)
         self._episode: Episode | None = None  # None = no burst in progress
@@ -135,7 +154,7 @@ class SmokeDetector:
                 ratio=ratio, dominant_hz=dominant_hz, hit=hit,
                 confirm_hits=0, confirm_len=0,
                 confirm_needed=self.confirm_windows, confirm_out_of=self.confirm_out_of,
-                confirmed=hit, band_hz=band_hz,
+                confirmed=hit, candidate=hit, band_hz=band_hz,
             )
 
         self._history.append(hit)
@@ -143,11 +162,19 @@ class SmokeDetector:
         # No "history must be full" condition (D-9): confirm_windows hits are
         # the same evidence whether 6 or 16 windows have been seen, and the
         # old condition made the first confirm_out_of windows (8 s) blind.
-        confirmed = hits >= self.confirm_windows
-        episode, ended = self._track_episode(hit, hits, confirmed, ratio, band_hz)
+        candidate = hits >= self.confirm_windows
+        self._cadence.feed(samples)
+        episode, ended = self._track_episode(hit, hits, ratio, band_hz)
+        # Latched for the whole burst: once it has beeped like an alarm, noise
+        # later in the same burst can't talk us out of it.
+        if episode is not None and not episode.t3 and hits:
+            episode.t3 = self._cadence.matches()
+        confirmed = candidate and (not self.require_t3 or episode.t3)
+        if confirmed:
+            episode.confirmed = True
+        possible = self._track_possible(candidate, episode, ended)
         ambiguous = (ended and self.ambiguous_windows > 0
-                     and episode.peak_hits >= self.ambiguous_windows
-                     and not episode.confirmed)
+                     and self.ambiguous_windows <= episode.peak_hits < self.confirm_windows)
         logger.debug(
             "band ratio=%.3f threshold=%.3f hit=%s | confirm %d/%d hits (need %d/%d)",
             ratio, self.energy_threshold, hit,
@@ -160,9 +187,30 @@ class SmokeDetector:
             confirmed=confirmed, ambiguous=ambiguous,
             episode_windows=episode.windows if ambiguous else 0,
             band_hz=band_hz, episode=episode, ended=ended,
+            candidate=candidate, possible=possible,
         )
 
-    def _track_episode(self, hit: bool, hits: int, confirmed: bool,
+    def _track_possible(self, candidate: bool, episode: Episode | None, ended: bool) -> bool:
+        """True once per burst that had enough hits but no three-beep pattern.
+
+        Waits confirm_out_of windows (8 s) from the first crossing, because a
+        real T3 crosses mid-group, before its pattern can be recognised; or
+        until the burst ends, if that's sooner.
+        """
+        if not self.require_t3 or episode is None:
+            return False
+        if candidate and self._undecided is None:
+            self._undecided = 0
+        elif self._undecided is not None:
+            self._undecided += 1
+        fire = (self._undecided is not None and not self._possible_sent and not episode.t3
+                and (ended or self._undecided >= self.confirm_out_of))
+        self._possible_sent |= fire
+        if ended:
+            self._undecided, self._possible_sent = None, False
+        return fire
+
+    def _track_episode(self, hit: bool, hits: int,
                        ratio: float, hz: float) -> tuple[Episode | None, bool]:
         """Advance the current burst; return (episode, ended).
 
@@ -175,7 +223,7 @@ class SmokeDetector:
                 return None, False
             self._episode = Episode()
         episode = self._episode
-        episode.add(hit, hits, confirmed, ratio, hz)
+        episode.add(hit, hits, ratio, hz)
         if hits:
             return episode, False
         self._episode = None
