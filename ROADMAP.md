@@ -13,7 +13,7 @@ the config keys to add, and what "done" looks like. Current code layout:
 |---|---|
 | `monitor.py` | CLI, `run()`: supervised audio stream, `process_loop`, power + heartbeat threads; `load_config()` (+ `config.local.toml` overrides), `AlarmReporter`, `NearMissReporter`, `PowerWatcher` (pure power-alert logic), `clip_attachment()` |
 | `cadence.py` | `CadenceTracker`: three-beep (T3) pattern on 0.1 s slices, used by `detector.py` |
-| `selftest.py` | self-test reminder: calendar schedule, `SelfTest` (heard / not heard) |
+| `selftest.py` | self-test week: calendar schedule, daily reminders, `SelfTest` (passed / not counted / not heard) |
 | `calibrate.py` | `--calibrate`, `--calibrate-from`: suggested `[detection]` settings |
 | `detector.py` | `SmokeDetector`; `analyze_window()` → `WindowMetrics` (stateful — call it **or** `process_window`, never both per window) |
 | `audio_devices.py` | pure device-selection fns (`select_input_device`, `better_device`, `diagnose_stream`, `describe_device`) |
@@ -108,7 +108,8 @@ that is a runnable command or test**. Conventions:
 - ~~**D-15 Sounds that fail the three-beep check**~~ — *answered
   2027-01-01:* send a high-priority "possible alarm" push, never silence.
 - ~~**D-16 Self-test interval**~~ — *answered 2027-01-01:* every 2 months,
-  on by default.
+  on by default. *Changed 2027-01-02:* a 10-minute window was unrealistic;
+  now a week with daily reminders, and an alarm sound of 10–60 s counts (both configurable).
 - **D-12 CI runner pin** (open, PR #35). `ubuntu-latest` became 26.04 in
   Nov 2026; its PortAudio 19.7 fails `import sounddevice` without a
   PulseAudio server, so every test importing `monitor.py` errored. **Pinned
@@ -639,7 +640,8 @@ be starved. Implement in the order below; each step is shippable alone.
 
 Not committed to; promote into a batch with a done-check before building.
 
-- ~~**End-to-end self-test reminder**~~ — *built (#43), every 2 months.* A monthly low-priority push asking
+- ~~**End-to-end self-test reminder**~~ — *built (#43), every 2 months;
+  now a week-long window, see D-16.* Original idea: a monthly low-priority push asking
   the owner to press the alarm's test button within 10 minutes; the
   monitor reports "heard it ✓ (ratio, Hz)" or "did NOT hear it ✗". The only
   check that covers the real alarm → mic → detector → phone chain;
