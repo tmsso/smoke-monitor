@@ -253,7 +253,7 @@ one) and subscribe to it on the phone. Check a kind with
 | `smoke`, `clip` | the urgent alert; its audio clip |
 | `possible` | alarm-like sound without the three-beep pattern |
 | `stopped`, `near_miss` | alarm sound gone; burst that didn't reach an alarm |
-| `self_test`, `self_test_failed` | reminder and "passed"; "alarm NOT heard" |
+| `self_test`, `self_test_failed` | reminder, "passed" and "not counted"; "alarm NOT heard" |
 | `power`, `power_restored`, `battery` | AC lost; AC back; low battery (all levels) |
 | `heartbeat`, `degraded` | daily OK; heartbeat reporting a problem |
 | `device` | microphone lost, back or switched |
@@ -300,19 +300,36 @@ The heartbeat reports what it actually saw since the previous one: the mic in us
 
 Audio input overflows (dropped audio blocks) are counted rather than logged one by one; a summary line appears in the log at most once an hour.
 
-## Self-test reminder
+## Self-test week
 
-On the first Saturday of every second month (January, March, …) at 11:00, a push
-asks you to hold the smoke alarm's test button within 10 minutes. You then get
-"Self-test passed" with the strength and pitch heard, or "alarm NOT heard". It's
-the only check of the whole chain, from the alarm itself to your phone.
+From the first Saturday of every second month (January, March, …) you have a
+week to test the smoke alarm, whenever it suits you. A push reminds you daily at
+11:00 until a test is heard: hold the alarm's test button for about 15 seconds.
+It's the only check of the whole chain, from the alarm itself to your phone.
 
-Detection is not paused or muted meanwhile: **you still get the real urgent
-alert**, and that's part of the test. Another alarm-like sound during those 10
-minutes also counts as heard, so check that the pitch looks right. If the
-monitor is off at the scheduled minute, that reminder is skipped.
+- An alarm sound of 10–60 seconds counts: you get "Self-test passed" with the
+  strength and pitch heard, and the reminders stop.
+- Shorter could be a stray squeak and longer could be a real alarm, so neither
+  counts; a push says so.
+- No test by the end of the week: a high-priority "alarm NOT heard".
 
-Change it with `self_test_interval_months` (0 = off) and `self_test_time`.
+Detection is never paused or muted: **you still get the real urgent alert**, and
+that's part of the test. The monitor can't tell a test from a short real alarm,
+so if nobody pressed the button, take it seriously even if it says "passed".
+
+A restart mid-week carries on where it was; the pass is remembered in
+`recordings/self-test-passed.txt`. If the laptop is off or asleep at 11:00, that
+day's reminder is skipped.
+
+Settings in `[notification]` (put changes in `config.local.toml`):
+
+| Setting | Default | Allowed |
+|---|---|---|
+| `self_test_interval_months` | 2 | 0 (off), 1, 2, 3, 4, 6, 12 |
+| `self_test_time` | `"11:00"` | HH:MM, daily reminder |
+| `self_test_days` | 7 | 1–21 |
+| `self_test_min_seconds` | 10 | 3–60 |
+| `self_test_max_seconds` | 60 | 10–300, at least 10 above the minimum |
 
 ## Dead-man's switch (optional)
 

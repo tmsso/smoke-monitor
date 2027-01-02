@@ -18,7 +18,7 @@ from audio_devices import (
 )
 from detector import SmokeDetector
 from notifier import KINDS, SMOKE_MESSAGE, AlertSender, Notifier
-from selftest import SelfTest, next_self_test, parse_schedule, run_self_test
+from selftest import SelfTest, parse_schedule
 from recorder import CLIP_MAX_SECONDS, Recorder, RollingBuffer, wav_bytes
 
 # No audio window for this long ⇒ the device stopped delivering (unplug that
@@ -28,8 +28,8 @@ STREAM_STALL_SECONDS = 5.0
 # and how often it retries opening a device after a loss.
 DEVICE_RETRY_SECONDS = 5.0
 
-# A self-test reminder later than this (laptop was suspended) is skipped.
-SELF_TEST_MAX_LATE = timedelta(hours=1)
+# How often the self-test thread checks for reminders due and tests heard.
+SELF_TEST_TICK_SECONDS = 5.0
 
 logging.basicConfig(
     level=logging.INFO,
@@ -465,12 +465,15 @@ def run(config_path: str = "config.toml", testing: bool = False, stop_event=None
     config = load_config(config_path)
     detector = SmokeDetector(config, testing=testing)
     self_test_schedule = parse_schedule(config["notification"])
-    self_test = SelfTest()
     notifier = Notifier(config)
     # Recent audio, shared by the recorder and clip attachments; filled (by
     # recorder.feed) only when one of them is enabled.
     audio_buffer = RollingBuffer(config)
     recorder = Recorder(config, buffer=audio_buffer)
+    self_test = None
+    if self_test_schedule is not None and not testing:
+        self_test = SelfTest(self_test_schedule, config["audio"]["window_seconds"],
+                             recorder.dir / "self-test-passed.txt")
 
     sample_rate = config["audio"]["sample_rate"]
     window_size = int(sample_rate * config["audio"]["window_seconds"])
@@ -631,7 +634,8 @@ def run(config_path: str = "config.toml", testing: bool = False, stop_event=None
                 # After the smoke path on purpose: nothing here may stand
                 # between a confirmed window and the urgent alert.
                 alarm.window(metrics)
-                self_test.observe(metrics)
+                if self_test is not None:
+                    self_test.observe(metrics)
                 if metrics.ambiguous:
                     near_miss.report(metrics.episode_windows, metrics.episode)
                 # Stamped on success only: a detector failing on every window
@@ -737,18 +741,16 @@ def run(config_path: str = "config.toml", testing: bool = False, stop_event=None
             target = next_heartbeat(first, interval, max(datetime.now(), target))
 
     def self_test_loop():
-        if self_test_schedule is None:
+        if self_test is None:
             return
         while True:
-            due = next_self_test(datetime.now(), *self_test_schedule)
-            logger.info("Next self-test reminder: %s", due.strftime("%Y-%m-%d %H:%M"))
-            if wait_until(due, datetime.now, stop_event.wait):
+            try:
+                for note in self_test.tick(datetime.now()):
+                    sender.send(**note)
+            except Exception:
+                logger.exception("Self-test error — continuing")
+            if stop_event.wait(SELF_TEST_TICK_SECONDS):
                 return
-            if datetime.now() - due > SELF_TEST_MAX_LATE:
-                # Woke from suspend long after the slot: don't ask at 3 a.m.
-                logger.warning("Self-test reminder skipped: its time passed while suspended")
-                continue
-            run_self_test(self_test, sender.send, stop_event.wait)
 
     worker = threading.Thread(target=process_loop, daemon=True)
     worker.start()

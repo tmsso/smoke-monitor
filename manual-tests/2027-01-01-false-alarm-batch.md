@@ -17,12 +17,12 @@ Recordings are room audio: never commit or share them.
 1. `git status --short` → empty.
 2. `journalctl -u smoke-monitor -n 20 --no-pager` → `Settings overridden by
    config.local.toml: recording.enabled`, `Event recorder on`, `Next self-test
-   reminder: …`, no traceback.
+   week …`, no traceback.
 
 ## RA — real alarm (this is O-3)
 
 **RA-1 — the real alarm is detected**
-1. With the alarm in its usual place, hold its test button for ~10 s.
+1. With the alarm in its usual place, hold its test button for ~15 s.
 2. **Expect:** an urgent "SMOKE ALARM" push with pitch, hits and strength;
    ~8 s after the sound stops, a normal "Alarm sound stopped" push.
 3. **Expect:** a new `recordings/*-hit.wav` in which you hear the alarm.
@@ -40,13 +40,15 @@ Recordings are room audio: never commit or share them.
 
 ## ST — self-test
 
-**ST-1 — reminder, press, passed** (first Saturday of Jan, Mar, May, … at 11:00)
-1. On "Time to test the smoke alarm", hold the test button for ~10 s.
-2. **Expect:** the urgent alert, then "Self-test passed" with the pitch.
+**ST-1 — reminder, press, passed** (test week: from the first Saturday of Jan,
+Mar, May, …; daily reminder at 11:00)
+1. Any time that week, hold the test button for ~15 s (RA-1 counts too).
+2. **Expect:** the urgent alert, then "Alarm sound stopped", then "Self-test
+   passed" with the pitch. No reminder the next day.
 
-**ST-2 (optional) — not pressed**
-1. Ignore the reminder.
-2. **Expect:** ~10 min later a high-priority "Self-test: alarm NOT heard".
+**ST-2 (optional) — too short**
+1. Before passing ST-1, press for only ~5 s.
+2. **Expect:** "Not counted as a self-test", if it was long enough to be detected.
 
 ## NK — priority and topic per kind (optional)
 
